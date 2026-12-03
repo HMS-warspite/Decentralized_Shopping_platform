@@ -6,6 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "compile": "hardhat compile",
+    "pretest": "pnpm --filter @shadow-bazaar/shared-crypto build",
     "test": "hardhat test",
     "typecheck": "tsc --noEmit",
     "deploy": "hardhat run scripts/deploy.ts",

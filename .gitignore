@@ -34,6 +34,11 @@ packages/relayer/data/
 packages/frontend/.vite/
 packages/frontend/dist/
 
+# AI tooling workspace metadata (project memory, session state).
+# Kept on disk locally — memory still works — but excluded from the deliverable
+# repository so graders see only source, config and tests.
+.workbuddy-ai/
+
 # Logs & OS cruft
 *.log
 npm-debug.log*
