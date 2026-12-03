@@ -21,7 +21,9 @@ import { SNARK_SCALAR_FIELD } from '../src/constants';
 const PATH_ELEMENTS = Array.from({ length: 16 }, (_, i) => BigInt(i + 1));
 const PATH_INDICES = Array.from({ length: 16 }, (_, i) => i & 1);
 
-function witnessParams() {
+const NULLIFIER_HASH = 333n;
+
+function witnessInput() {
   return {
     root: 123456789n,
     productId: 7n,
@@ -32,6 +34,10 @@ function witnessParams() {
     pathElements: PATH_ELEMENTS,
     pathIndices: PATH_INDICES,
   };
+}
+
+function witnessParams() {
+  return { ...witnessInput(), nullifierHash: NULLIFIER_HASH };
 }
 
 describe('review secrets', () => {
@@ -109,8 +115,33 @@ describe('witness assembly', () => {
   });
 
   it('fills in the public nullifier hash asynchronously', async () => {
-    const witness = await buildReviewWitnessAsync(witnessParams());
+    const witness = await buildReviewWitnessAsync(witnessInput());
     expect(witness.nullifierHash).toBe(await computeNullifierHash(222n, 7n));
+  });
+
+  it('requires an explicit, in-range nullifier hash', () => {
+    expect(() =>
+      buildReviewWitness({ ...witnessParams(), nullifierHash: SNARK_SCALAR_FIELD }),
+    ).toThrow(/nullifierHash is not a BN254 field element/);
+    expect(() =>
+      buildReviewWitness({ ...witnessParams(), nullifierHash: -1n }),
+    ).toThrow(/nullifierHash is not a BN254 field element/);
+  });
+
+  it('rejects non-field roots and secrets instead of proving garbage', () => {
+    expect(() => buildReviewWitness({ ...witnessParams(), root: SNARK_SCALAR_FIELD })).toThrow(
+      /root is not a BN254 field element/,
+    );
+    expect(() => buildReviewWitness({ ...witnessParams(), secret: SNARK_SCALAR_FIELD })).toThrow(
+      /secret is not a BN254 field element/,
+    );
+  });
+
+  it('preserves a caller-supplied nullifier hash verbatim', () => {
+    // Documents why the async helper is the safe path: this builder cannot
+    // re-derive the hash, so a wrong value only surfaces inside the prover.
+    const witness = buildReviewWitness({ ...witnessParams(), nullifierHash: 999n });
+    expect(witness.nullifierHash).toBe(999n);
   });
 
   it('serialises every signal as a decimal string for circom', async () => {

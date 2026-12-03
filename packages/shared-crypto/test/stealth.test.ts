@@ -146,7 +146,48 @@ describe('seller-side scanning and key recovery', () => {
     const { matches, stats } = scanWithStats(P_SPEND, P_VIEW, [announcement, decoy]);
     expect(stats.scanned).toBe(2);
     expect(stats.viewTagHits).toBe(1);
+    expect(stats.skippedInvalid).toBe(0);
     expect(matches).toHaveLength(1);
+  });
+
+  it('skips malformed announcements instead of aborting the whole scan', () => {
+    const announcement = announcementFor(EPHEMERAL);
+
+    // Anyone can emit an Announcement; an off-curve ephemeral key or a garbage
+    // address must be skipped, never allowed to crash the seller's scan loop.
+    const offCurve: StealthAnnouncement = {
+      stealthAddress: `0x${'12'.repeat(20)}`,
+      ephemeralPubKey: `0x${'ff'.repeat(33)}`, // invalid SEC1 prefix / x >= p
+      viewTag: 0,
+    };
+    const badAddress: StealthAnnouncement = {
+      ...announcement,
+      stealthAddress: '0xnot-an-address',
+    };
+
+    const { matches, stats } = scanWithStats(P_SPEND, P_VIEW, [
+      offCurve,
+      announcement,
+      badAddress,
+    ]);
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0].stealthAddress).toBe(announcement.stealthAddress);
+    expect(stats.scanned).toBe(3);
+    expect(stats.skippedInvalid).toBe(2);
+  });
+
+  it('survives a feed made entirely of junk', () => {
+    const junk: StealthAnnouncement[] = Array.from({ length: 5 }, (_, i) => ({
+      stealthAddress: `0x${'00'.repeat(20)}`,
+      ephemeralPubKey: `0x${(i + 1).toString(16).padStart(2, '0').repeat(33)}`,
+      viewTag: i,
+    }));
+
+    const { matches, stats } = scanWithStats(P_SPEND, P_VIEW, junk);
+    expect(matches).toHaveLength(0);
+    expect(stats.scanned).toBe(5);
+    expect(stats.skippedInvalid).toBeGreaterThan(0);
   });
 });
 

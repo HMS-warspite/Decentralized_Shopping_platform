@@ -32,6 +32,35 @@ describe('identity key derivation', () => {
     );
   });
 
+  it('normalises address casing before hashing', () => {
+    const checksummed = wallet.address;
+    expect(buildIdentityMessage(CHAIN_ID, checksummed.toLowerCase())).toBe(
+      buildIdentityMessage(CHAIN_ID, checksummed),
+    );
+    expect(buildIdentityMessage(CHAIN_ID, checksummed.toUpperCase().replace('0X', '0x'))).toBe(
+      buildIdentityMessage(CHAIN_ID, checksummed),
+    );
+    expect(() => buildIdentityMessage(CHAIN_ID, '0x1234')).toThrow();
+  });
+
+  it('derives identical keys regardless of the address casing passed in', async () => {
+    const { signature } = await requestIdentitySignature(wallet, CHAIN_ID);
+    const address = await wallet.getAddress();
+
+    const fromChecksummed = deriveIdentityKeys(signature, CHAIN_ID, address);
+    const fromLowercase = deriveIdentityKeys(signature, CHAIN_ID, address.toLowerCase());
+    const fromUppercase = deriveIdentityKeys(
+      signature,
+      CHAIN_ID,
+      address.toUpperCase().replace('0X', '0x'),
+    );
+
+    // A casing mismatch must never fork the key set, or the seller silently
+    // loses the ability to scan payments addressed to the other variant.
+    expect(fromLowercase).toEqual(fromChecksummed);
+    expect(fromUppercase).toEqual(fromChecksummed);
+  });
+
   it('is deterministic for the same signature', async () => {
     const first = await keysFor(wallet);
     const second = await keysFor(wallet);

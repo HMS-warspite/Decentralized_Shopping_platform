@@ -2,7 +2,7 @@ import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { x25519 } from '@noble/curves/ed25519';
 import { secp256k1 } from '@noble/curves/secp256k1';
-import { Signer, concat, hexlify, keccak256, toUtf8Bytes } from 'ethers';
+import { Signer, concat, getAddress, hexlify, keccak256, toUtf8Bytes } from 'ethers';
 import {
   IDENTITY_DERIVATION_DOMAIN,
   SECP256K1_ORDER,
@@ -58,9 +58,16 @@ export interface ShippingAddress {
 
 const DEFAULT_CONTEXT = 'shipping';
 
-/** Build the exact EIP-191 message a user signs to derive their identity keys. */
+/**
+ * Build the exact EIP-191 message a user signs to derive their identity keys.
+ *
+ * The address is normalised to its EIP-55 checksummed form first: otherwise a
+ * caller passing a lowercase address would sign (and HKDF-salt against) a
+ * different string and silently derive a SECOND, unusable key set — the seller
+ * would then never be able to scan their own payments.
+ */
 export function buildIdentityMessage(chainId: number | bigint | string, address: string): string {
-  return `${IDENTITY_DERIVATION_DOMAIN}\nChainId: ${chainId}\nAddress: ${address}`;
+  return `${IDENTITY_DERIVATION_DOMAIN}\nChainId: ${chainId}\nAddress: ${getAddress(address)}`;
 }
 
 /** Ask an ethers signer for the deterministic identity signature. */
@@ -278,7 +285,9 @@ export function decryptShippingAddress(
 
 /** keccak256 over the concatenated envelope fields — handy as an IPFS CID stand-in. */
 export function envelopeDigest(envelope: EncryptedEnvelope): string {
+  // All three fields are hashed as raw bytes (ethers treats hex strings as data),
+  // so the digest is over the wire format, not over an ASCII re-encoding.
   return keccak256(
-    concat([utf8ToBytes('shadowbazaar/envelope/v1'), utf8ToBytes(envelope.epk), envelope.iv, envelope.ct]),
+    concat([utf8ToBytes('shadowbazaar/envelope/v1'), envelope.epk, envelope.iv, envelope.ct]),
   );
 }

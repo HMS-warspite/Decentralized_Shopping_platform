@@ -66,6 +66,8 @@ export interface RecoveredStealthKey {
 export interface ScanStats {
   scanned: number;
   viewTagHits: number;
+  /** Announcements discarded because they were malformed (off-curve key, bad address). */
+  skippedInvalid: number;
 }
 
 export interface StealthWithdrawalPayload {
@@ -187,32 +189,43 @@ export function scanWithStats(
 
   const matches: RecoveredStealthKey[] = [];
   let viewTagHits = 0;
+  let skippedInvalid = 0;
 
   for (const announcement of announcements) {
-    const ephemeralPoint = toPoint(announcement.ephemeralPubKey);
-    const sharedPoint = ephemeralPoint.multiply(pView);
-    const sharedHash = sharedHashOf(sharedPoint);
-    const viewTag = getBytes(sharedHash)[0];
+    // Announcements come from a public event log: anyone can emit one, including
+    // an off-curve `ephemeralPubKey` or a malformed address. A single bad event
+    // must never abort the seller's whole scan (public-chain DoS).
+    try {
+      const ephemeralPoint = toPoint(announcement.ephemeralPubKey);
+      const sharedPoint = ephemeralPoint.multiply(pView);
+      const sharedHash = sharedHashOf(sharedPoint);
+      const viewTag = getBytes(sharedHash)[0];
 
-    if (viewTag !== announcement.viewTag) continue;
-    viewTagHits += 1;
+      if (viewTag !== announcement.viewTag) continue;
+      viewTagHits += 1;
 
-    const sharedHashInt = BigInt(sharedHash) % SECP256K1_ORDER;
-    const stealthPoint = toPoint(spendingPubKey).add(Point.BASE.multiply(sharedHashInt));
-    if (addressFromPoint(stealthPoint).toLowerCase() !== getAddress(announcement.stealthAddress).toLowerCase()) {
-      continue;
+      const sharedHashInt = BigInt(sharedHash) % SECP256K1_ORDER;
+      const stealthPoint = toPoint(spendingPubKey).add(Point.BASE.multiply(sharedHashInt));
+      const announcedAddress = getAddress(announcement.stealthAddress);
+
+      if (addressFromPoint(stealthPoint).toLowerCase() !== announcedAddress.toLowerCase()) {
+        continue;
+      }
+
+      const stealthPrivateKey = (pSpend + sharedHashInt) % SECP256K1_ORDER;
+      matches.push({
+        stealthAddress: announcedAddress,
+        stealthPrivateKey: bigIntToHex32(stealthPrivateKey),
+        ephemeralPubKey: announcement.ephemeralPubKey,
+        viewTag,
+      });
+    } catch {
+      // Malformed announcement — skip it and keep scanning the rest.
+      skippedInvalid += 1;
     }
-
-    const stealthPrivateKey = (pSpend + sharedHashInt) % SECP256K1_ORDER;
-    matches.push({
-      stealthAddress: getAddress(announcement.stealthAddress),
-      stealthPrivateKey: bigIntToHex32(stealthPrivateKey),
-      ephemeralPubKey: announcement.ephemeralPubKey,
-      viewTag,
-    });
   }
 
-  return { matches, stats: { scanned: announcements.length, viewTagHits } };
+  return { matches, stats: { scanned: announcements.length, viewTagHits, skippedInvalid } };
 }
 
 function normalizePayload(payload: StealthWithdrawalPayload) {

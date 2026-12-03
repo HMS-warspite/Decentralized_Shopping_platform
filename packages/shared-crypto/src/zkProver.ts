@@ -3,7 +3,7 @@ import { keccak256, toUtf8Bytes } from 'ethers';
 import { REVIEW_PUBLIC_SIGNAL_ORDER, SNARK_SCALAR_FIELD } from './constants';
 import { CryptoError } from './errors';
 import { getPoseidon, PoseidonFn } from './poseidonTree';
-import { bigIntToHex32, hexToBigInt, modField, randomScalar } from './utils';
+import { assertFieldElement, bigIntToHex32, hexToBigInt, modField, randomScalar } from './utils';
 
 /**
  * Groth16 witness assembly for `AnonymousReview.circom` (Phase 2).
@@ -129,7 +129,8 @@ export async function buildReviewReceipt(params: {
   };
 }
 
-export function buildReviewWitness(params: {
+/** Witness inputs the caller must supply; `nullifierHash` is derived, never guessed. */
+export interface ReviewWitnessInput {
   root: bigint;
   productId: bigint;
   rating: number;
@@ -138,7 +139,20 @@ export function buildReviewWitness(params: {
   nullifier: bigint;
   pathElements: readonly bigint[];
   pathIndices: readonly number[];
-}): ReviewWitness {
+}
+
+/** Same as `ReviewWitnessInput` plus the already-computed public nullifier hash. */
+export interface ReviewWitnessInputWithNullifier extends ReviewWitnessInput {
+  nullifierHash: bigint;
+}
+
+/**
+ * Assemble a Groth16 witness. `nullifierHash` is REQUIRED: an earlier version
+ * defaulted it to `0n`, which produced witnesses that only failed much later,
+ * inside the prover. Use `buildReviewWitnessAsync` to derive it from the
+ * nullifier instead of passing it by hand.
+ */
+export function buildReviewWitness(params: ReviewWitnessInputWithNullifier): ReviewWitness {
   if (!Number.isInteger(params.rating) || params.rating < 1 || params.rating > 5) {
     throw new CryptoError('INVALID_ARGUMENT', `rating must be an integer in [1, 5], got ${params.rating}`);
   }
@@ -156,26 +170,29 @@ export function buildReviewWitness(params: {
       throw new CryptoError('INVALID_ARGUMENT', `pathIndices must be 0/1, got ${bit}`);
     }
   }
+  for (const element of params.pathElements) {
+    assertFieldElement(element, 'pathElement');
+  }
+
   return {
-    root: params.root,
-    nullifierHash: 0n, // filled in by buildReviewWitnessAsync
-    productId: params.productId,
+    root: assertFieldElement(params.root, 'root'),
+    nullifierHash: assertFieldElement(params.nullifierHash, 'nullifierHash'),
+    productId: assertFieldElement(params.productId, 'productId'),
     rating: params.rating,
-    reviewCidHash: params.reviewCidHash,
-    secret: params.secret,
-    nullifier: params.nullifier,
+    reviewCidHash: assertFieldElement(params.reviewCidHash, 'reviewCidHash'),
+    secret: assertFieldElement(params.secret, 'secret'),
+    nullifier: assertFieldElement(params.nullifier, 'nullifier'),
     pathElements: [...params.pathElements],
     pathIndices: [...params.pathIndices],
   };
 }
 
-/** Same as `buildReviewWitness` but also computes the public nullifier hash. */
+/** Recommended entry point: derives `nullifierHash = Poseidon(nullifier, productId)`. */
 export async function buildReviewWitnessAsync(
-  params: Parameters<typeof buildReviewWitness>[0],
+  params: ReviewWitnessInput,
 ): Promise<ReviewWitness> {
-  const witness = buildReviewWitness(params);
-  witness.nullifierHash = await computeNullifierHash(params.nullifier, params.productId);
-  return witness;
+  const nullifierHash = await computeNullifierHash(params.nullifier, params.productId);
+  return buildReviewWitness({ ...params, nullifierHash });
 }
 
 export function toCircuitInput(witness: ReviewWitness): ReviewCircuitInput {
