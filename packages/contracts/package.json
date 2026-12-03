@@ -1,0 +1,33 @@
+{
+  "name": "@shadow-bazaar/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ShadowBazaar on-chain core: reputation-weighted collateral, Poseidon review tree, FairSwap fraud proofs, EIP-5564 stealth escrow",
+  "type": "commonjs",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "typecheck": "tsc --noEmit",
+    "deploy": "hardhat run scripts/deploy.ts",
+    "node": "hardhat node"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.1.0",
+    "@shadow-bazaar/shared-crypto": "workspace:*",
+    "poseidon-solidity": "^0.0.5"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-chai-matchers": "^2.0.8",
+    "@nomicfoundation/hardhat-ethers": "^3.0.8",
+    "@types/chai": "^4.3.20",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.9.0",
+    "chai": "^4.5.0",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.4",
+    "hardhat": "^2.22.17",
+    "hardhat-gas-reporter": "^2.2.1",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.6.3"
+  }
+}

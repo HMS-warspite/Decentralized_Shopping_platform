@@ -1,0 +1,24 @@
+{
+  "name": "shadow-bazaar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ShadowBazaar Protocol — zero-commission decentralized privacy marketplace (zk-SNARK reviews, FairSwap encrypted BMT delivery, EIP-5564 stealth settlement)",
+  "license": "MIT",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:all": "pnpm -r test",
+    "build:crypto": "pnpm --filter @shadow-bazaar/shared-crypto build",
+    "circuits:build": "pnpm --filter @shadow-bazaar/circuits build",
+    "contracts:compile": "pnpm --filter @shadow-bazaar/contracts compile",
+    "contracts:test": "pnpm --filter @shadow-bazaar/contracts test",
+    "relayer:dev": "pnpm --filter @shadow-bazaar/relayer dev",
+    "frontend:dev": "pnpm --filter @shadow-bazaar/frontend dev",
+    "clean": "pnpm -r exec rm -rf dist node_modules/.cache"
+  }
+}
