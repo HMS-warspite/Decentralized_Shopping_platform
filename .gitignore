@@ -48,6 +48,11 @@ packages/frontend/dist/
 # Phase report markdown files (local working notes, deliberately not published).
 reports/
 
+# Relayer dev-only blob store (content-addressed stand-in for IPFS).
+packages/relayer/.relayer-ipfs/
+packages/relayer/.relayer-ipfs-*/
+packages/contracts/.relayer-ipfs-*/
+
 # Logs & OS cruft
 *.log
 npm-debug.log*
