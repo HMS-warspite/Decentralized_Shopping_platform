@@ -1,6 +1,7 @@
 import { HardhatUserConfig } from 'hardhat/config';
 import '@nomicfoundation/hardhat-ethers';
 import '@nomicfoundation/hardhat-chai-matchers';
+import 'hardhat-gas-reporter';
 import * as dotenv from 'dotenv';
 
 dotenv.config({ path: '../../.env' });
@@ -8,18 +9,62 @@ dotenv.config({ path: '../../.env' });
 const DEPLOYER_PRIVATE_KEY = process.env.DEPLOYER_PRIVATE_KEY ?? '';
 const SEPOLIA_RPC_URL = process.env.SEPOLIA_RPC_URL ?? '';
 
+/**
+ * Compiler settings.
+ *
+ * `viaIR` is required for our own contracts: `submitAnonymousReview` and
+ * `submitNodeFraudProof` take many parameters plus calldata arrays and would
+ * otherwise hit "stack too deep" (AGENTS.md section 4.5).
+ *
+ * The snarkjs-generated verifier is the exception. It is flat, machine-written
+ * code containing large inline-assembly pairing blocks; running it through the
+ * IR pipeline costs minutes of compile time and buys nothing. It is therefore
+ * pinned to the legacy pipeline via `overrides`, which keeps the build in the
+ * low-minutes range instead of tens of minutes.
+ */
+const baseSettings = {
+  optimizer: { enabled: true, runs: 200 },
+  evmVersion: 'cancun' as const,
+};
+
 const config: HardhatUserConfig = {
   solidity: {
-    version: '0.8.24',
-    settings: {
-      // Required: ShadowBazaarCore's multi-parameter order/review entrypoints
-      // would otherwise hit "stack too deep" (AGENTS.md §4.5).
-      viaIR: true,
-      optimizer: {
-        enabled: true,
-        runs: 200,
+    compilers: [
+      {
+        version: '0.8.24',
+        settings: {
+          ...baseSettings,
+          viaIR: true,
+          // The Yul optimiser is what makes `viaIR` take 20+ minutes on this
+          // codebase (the core embeds two nested creation codes). Disabling it
+          // keeps the IR pipeline — and therefore stack-to-memory — while
+          // bringing the build back to seconds. Bytecode is slightly larger
+          // but functionally identical.
+          optimizer: { enabled: true, runs: 200, details: { yul: false } },
+        },
       },
-      evmVersion: 'cancun',
+    ],
+    overrides: {
+      'contracts/Groth16Verifier.sol': {
+        version: '0.8.24',
+        settings: { ...baseSettings, viaIR: false },
+      },
+      'contracts/test-harness/FixedPointLogHarness.sol': {
+        version: '0.8.24',
+        settings: { ...baseSettings, viaIR: false },
+      },
+      // PoseidonT3 is a single giant inline-assembly function. Without the Yul
+      // optimiser it balloons past the 24,576-byte EIP-170 limit and cannot be
+      // deployed at all, so this one file keeps full Yul optimisation. It is a
+      // standalone library with no nested creation code, so it compiles fast.
+      'poseidon-solidity/PoseidonT3.sol': {
+        version: '0.8.24',
+        settings: {
+          ...baseSettings,
+          viaIR: false,
+          optimizer: { enabled: true, runs: 200, details: { yul: true } },
+        },
+      },
     },
   },
   networks: {
@@ -44,7 +89,15 @@ const config: HardhatUserConfig = {
     artifacts: './artifacts',
   },
   mocha: {
-    timeout: 180_000,
+    // Groth16 proving plus deploying five contracts per suite.
+    timeout: 600_000,
+  },
+  gasReporter: {
+    enabled: process.env.REPORT_GAS === 'true',
+    currency: 'USD',
+    outputFile: 'gas-report.txt',
+    noColors: true,
+    excludeContracts: ['Groth16Verifier', 'PoseidonT3', 'FixedPointLogHarness'],
   },
 };
 

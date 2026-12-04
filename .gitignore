@@ -45,6 +45,9 @@ packages/frontend/dist/
 # repository so graders see only source, config and tests.
 .workbuddy-ai/
 
+# Phase report markdown files (local working notes, deliberately not published).
+reports/
+
 # Logs & OS cruft
 *.log
 npm-debug.log*
