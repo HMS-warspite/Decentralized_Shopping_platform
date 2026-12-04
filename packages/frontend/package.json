@@ -5,7 +5,9 @@
   "description": "ShadowBazaar privacy marketplace UI — all heavy cryptography offloaded to a Web Worker",
   "type": "module",
   "scripts": {
+    "predev": "pnpm --filter @shadow-bazaar/circuits sync-frontend",
     "dev": "vite",
+    "prebuild": "pnpm --filter @shadow-bazaar/circuits sync-frontend",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"

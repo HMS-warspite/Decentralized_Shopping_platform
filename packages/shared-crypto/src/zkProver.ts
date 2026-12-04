@@ -1,9 +1,24 @@
-import * as snarkjs from 'snarkjs';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import { REVIEW_PUBLIC_SIGNAL_ORDER, SNARK_SCALAR_FIELD } from './constants';
 import { CryptoError } from './errors';
 import { getPoseidon, PoseidonFn } from './poseidonTree';
 import { assertFieldElement, bigIntToHex32, hexToBigInt, modField, randomScalar } from './utils';
+
+/**
+ * snarkjs is loaded on demand.
+ *
+ * A static `import * as snarkjs` makes every consumer carry ~1.5 MB of prover
+ * code — including the frontend's main bundle, which only needs Poseidon to
+ * build a commitment. The proving entry points are async anyway, so the import
+ * lives inside them and Rollup can keep snarkjs in the worker chunk alone.
+ */
+type SnarkjsModule = typeof import('snarkjs');
+let snarkjsModule: SnarkjsModule | undefined;
+
+async function loadSnarkjs(): Promise<SnarkjsModule> {
+  snarkjsModule ??= await import('snarkjs');
+  return snarkjsModule;
+}
 
 /**
  * Groth16 witness assembly for `AnonymousReview.circom` (Phase 2).
@@ -245,6 +260,7 @@ export async function generateReviewProof(
   artifacts: { wasmPath: string; zkeyPath: string },
 ): Promise<GeneratedReviewProof> {
   const input = toCircuitInput(witness);
+  const snarkjs = await loadSnarkjs();
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     input as unknown as Record<string, unknown>,
     artifacts.wasmPath,
@@ -266,6 +282,7 @@ export async function verifyReviewProof(
   publicSignals: string[],
   proof: Groth16Proof,
 ): Promise<boolean> {
+  const snarkjs = await loadSnarkjs();
   return snarkjs.groth16.verify(verificationKey, publicSignals, proof);
 }
 

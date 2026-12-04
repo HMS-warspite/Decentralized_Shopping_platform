@@ -7,6 +7,7 @@
     "baseUrl": ".",
     "paths": {
       "@shadow-bazaar/shared-crypto": ["../shared-crypto/src/index.ts"],
+      "@deployments": ["../shared-crypto/src/deployments.json"],
       "@/*": ["./src/*"]
     },
     "isolatedModules": true,

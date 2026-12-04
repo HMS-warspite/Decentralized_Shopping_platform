@@ -1,0 +1,82 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-ink-950 text-mist-100 antialiased;
+  background-image:
+    radial-gradient(1200px 600px at 15% -10%, rgba(34, 211, 238, 0.07), transparent 60%),
+    radial-gradient(900px 500px at 90% 0%, rgba(167, 139, 250, 0.06), transparent 55%);
+  background-attachment: fixed;
+}
+
+/* Thin, unobtrusive scrollbars so the dark canvas stays calm. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #252c3b transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #252c3b;
+  border-radius: 999px;
+}
+
+@layer components {
+  .panel {
+    @apply rounded-xl border border-ink-700 bg-ink-850/80 shadow-panel backdrop-blur-sm;
+  }
+
+  .panel-hover {
+    @apply transition-colors hover:border-ink-600 hover:bg-ink-800/80;
+  }
+
+  .label {
+    @apply text-[11px] font-medium uppercase tracking-[0.14em] text-mist-500;
+  }
+
+  .mono {
+    @apply font-mono text-[12px] leading-relaxed;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-sm text-mist-100
+      placeholder:text-mist-700 focus:border-neon-cyan/60 focus:outline-none focus:ring-1
+      focus:ring-neon-cyan/30;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium
+      transition-colors disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .btn-primary {
+    @apply btn bg-neon-cyan/15 text-neon-cyan ring-1 ring-inset ring-neon-cyan/40
+      hover:bg-neon-cyan/25;
+  }
+
+  .btn-ghost {
+    @apply btn text-mist-300 ring-1 ring-inset ring-ink-600 hover:bg-ink-800 hover:text-mist-100;
+  }
+
+  .btn-danger {
+    @apply btn bg-neon-rose/10 text-neon-rose ring-1 ring-inset ring-neon-rose/40
+      hover:bg-neon-rose/20;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium;
+  }
+}
