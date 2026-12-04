@@ -5,7 +5,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 import {IShadowBazaar} from "./interfaces/IShadowBazaar.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
-import {IncrementalPoseidonTree} from "./IncrementalPoseidonTree.sol";
+import {IPoseidonTree} from "./interfaces/IPoseidonTree.sol";
 import {ReputationEngine} from "./ReputationEngine.sol";
 import {StealthEscrowVault} from "./StealthEscrowVault.sol";
 import {FairSwapVerifier} from "./FairSwapVerifier.sol";
@@ -70,7 +70,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     // ---------------------------------------------------------------------
 
     IVerifier public immutable verifier;
-    IncrementalPoseidonTree public immutable tree;
+    IPoseidonTree public immutable tree;
     ReputationEngine public immutable engine;
     StealthEscrowVault public immutable vault;
 
@@ -103,7 +103,13 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     event OrderRefunded(uint256 indexed orderId, uint256 amount);
     event OrderSlashed(uint256 indexed orderId, uint256 burned, uint256 refundedToBuyer);
     event OrderFraudSlashed(uint256 indexed orderId, uint256 buyerBounty);
-    event DigitalKeyRevealed(uint256 indexed orderId, bytes32 keyHash);
+    /// @notice Emitted when the seller publishes the FairSwap decryption key.
+    /// @param orderId The order whose key was revealed.
+    /// @param key The symmetric key itself, so a frontend can decrypt the file
+    ///        straight from the log without an extra eth_call.
+    /// @param keyHash keccak256(key), kept so listeners can verify the key
+    ///        against the listing commitment without re-deriving it.
+    event DigitalKeyRevealed(uint256 indexed orderId, bytes32 key, bytes32 keyHash);
     event AnonymousReviewSubmitted(
         uint256 indexed productId,
         address indexed seller,
@@ -134,9 +140,12 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     error ChallengeWindowActive();
     error ChallengeWindowExpired();
     error InvalidBmtDepth();
+    error InvalidDigitalStock();
     error InvalidDigitalMeta();
     error InvalidCommitment();
     error InvalidDigitalKey();
+    error InvalidEphemeralPubKey();
+    error EthTransferFailed();
     error UnknownMerkleRoot();
     error NullifierAlreadyUsed();
     error ReviewCidHashMismatch();
@@ -157,7 +166,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         if (verifier_ == address(0) || tree_ == address(0)) revert ZeroAddress();
 
         verifier = IVerifier(verifier_);
-        tree = IncrementalPoseidonTree(tree_);
+        tree = IPoseidonTree(tree_);
 
         // The engine and vault need to know this contract's address at
         // construction time, so they are created here rather than deployed
@@ -179,12 +188,26 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         return _listProduct(price, stock, metadataCID, ProductType.Physical, emptyDigitalMeta());
     }
 
+    /**
+     * @notice List a digital good protected by FairSwap.
+     * @dev A digital listing MUST have `stock == 1`. `revealDigitalKey` publishes
+     *      the symmetric key on-chain (it is the only way the buyer can decrypt),
+     *      so after the first sale the ciphertext is public for everyone. Selling
+     *      the same `(encRoot, keyHash)` pair more than once would therefore hand
+     *      the second buyer a free copy — the key is already in the event log.
+     *      One listing == one key reveal == one buyer.
+     * @param price Price in wei, paid by the buyer.
+     * @param stock Must be exactly 1 (see above).
+     * @param metadataCID Off-chain metadata pointer.
+     * @param digitalMeta FairSwap commitment bundle (roots, key hash, depth, CID).
+     */
     function listDigitalProduct(
         uint256 price,
         uint256 stock,
         string calldata metadataCID,
         DigitalMeta calldata digitalMeta
     ) external returns (uint256 productId) {
+        if (stock != 1) revert InvalidDigitalStock();
         if (digitalMeta.bmtDepth < 1 || digitalMeta.bmtDepth > 16) revert InvalidBmtDepth();
         if (
             digitalMeta.plainRoot == bytes32(0) ||
@@ -320,7 +343,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         bytes32 reviewCommitment
     ) private returns (uint256 orderId) {
         if (stealthAddress == address(0)) revert ZeroAddress();
-        if (ephemeralPubKey.length != 33) revert InvalidDigitalKey();
+        if (ephemeralPubKey.length != 33) revert InvalidEphemeralPubKey();
         // The commitment becomes a Poseidon leaf at settlement. A random 32-byte
         // value is >= the BN254 scalar field roughly 75% of the time, so reject
         // it here instead of letting `tree.insert` fail much later, after the
@@ -457,6 +480,17 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         order.status = OrderStatus.Refunded;
         order.stateUpdatedAt = block.timestamp;
 
+        // Restore the reserved unit. `createPhysicalOrder`/`createDigitalOrder`
+        // decrement stock as soon as the order exists, so a buyer-initiated
+        // cancellation MUST put it back: the goods never left the seller, and
+        // this path costs the buyer nothing, so without the rollback anyone
+        // could drain a listing by opening orders and letting them time out.
+        //
+        // The seller-fault paths (cancelUnshipped / cancelUnrevealed) do NOT
+        // restore stock on purpose — there the seller is already slashed, and
+        // keeping the unit consumed is part of the penalty.
+        _products[order.productId].stock += 1;
+
         // No fraud occurred, so reputation is untouched.
         if (refund > 0) vault.creditPending{value: refund}(order.buyer);
 
@@ -465,10 +499,23 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
 
     /**
      * @notice Mutual assured destruction: the buyer claims the goods are fake.
-     * @dev The buyer forfeits their honesty deposit, the seller forfeits their
-     *      collateral, both deposits are burned, and the seller's reputation is
-     *      wiped. Because the buyer loses 25% of the price too, this is not a
-     *      free accusation — it is only rational when the fraud is real.
+     * @dev Incentive analysis (the reason the split is what it is):
+     *
+     *        honest confirm : buyer pays P, receives goods worth P  -> net  0
+     *        fake accusation: buyer pays P, burns P + d_B + d_S,
+     *                         receives NOTHING back               -> net -P
+     *
+     *      If the price were refunded, a buyer who actually received a genuine
+     *      item would burn only d_B (= 0.25 P) and get P back, i.e. walk away
+     *      with the goods for 25% of the price — a guaranteed arbitrage, so the
+     *      honest strategy would be strictly dominated. Burning the price as
+     *      well makes the false accusation cost a full P on top of the deposit,
+     *      so confirming delivery is the only rational choice when the goods are
+     *      real, while a buyer who truly received a fake still recovers more
+     *      than by confirming (they avoid paying for a worthless item).
+     *
+     *      Everything burned goes to the dead address: no fee recipient, no
+     *      owner, nobody profits from the destruction.
      */
     function triggerMutuallyAssuredSlash(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
@@ -476,15 +523,15 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         if (order.status != OrderStatus.Shipped) revert InvalidOrderStatus();
         if (msg.sender != order.buyer) revert OnlyBuyer();
 
-        uint256 refund = order.price;
-        uint256 burned = order.buyerDeposit + order.sellerCollateral;
+        // Nothing is refunded — see the incentive analysis above.
+        uint256 refund = 0;
+        uint256 burned = order.price + order.buyerDeposit + order.sellerCollateral;
 
         order.status = OrderStatus.Slashed;
         order.stateUpdatedAt = block.timestamp;
 
         engine.slashSeller(order.seller);
 
-        if (refund > 0) vault.creditPending{value: refund}(order.buyer);
         if (burned > 0) _burn(burned);
 
         emit OrderSlashed(orderId, burned, refund);
@@ -508,7 +555,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         order.status = OrderStatus.KeyRevealed;
         order.stateUpdatedAt = block.timestamp;
 
-        emit DigitalKeyRevealed(orderId, product.digitalMeta.keyHash);
+        emit DigitalKeyRevealed(orderId, key, product.digitalMeta.keyHash);
     }
 
     /// @notice Buyer cancels because the seller never revealed the key.
@@ -748,6 +795,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
 
     function _burn(uint256 amount) private {
         (bool ok, ) = payable(BURN_ADDRESS).call{value: amount}("");
-        if (!ok) revert ZeroAmount();
+        // A failed burn is a transfer failure, not a zero-amount problem.
+        if (!ok) revert EthTransferFailed();
     }
 }

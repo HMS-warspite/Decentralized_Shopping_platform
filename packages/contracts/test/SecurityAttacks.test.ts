@@ -75,7 +75,10 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
   describe('timeout liveness (no deadlock)', () => {
     it('refunds the buyer when the seller never accepts', async () => {
       const { core, buyer, seller, vault } = ctx;
+      const stockBefore = (await core.getProduct(1)).stock;
       const orderId = await createOrder();
+      // The unit is reserved as soon as the order exists.
+      expect((await core.getProduct(1)).stock).to.equal(stockBefore - 1n);
 
       await expect(core.connect(buyer).cancelUnaccepted(orderId)).to.be.revertedWithCustomError(
         core,
@@ -91,6 +94,53 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
       expect(await vault.pendingWithdrawals(buyer.address)).to.equal(PRICE + PRICE / 4n);
       expect(await ctx.engine.reputationScore(seller.address)).to.equal(0n);
       expect(await ctx.engine.slashedCount(seller.address)).to.equal(0n);
+      // TC-SEC-02: the reserved unit must come back, otherwise a buyer could
+      // permanently exhaust a listing for free by opening orders and waiting.
+      expect((await core.getProduct(1)).stock).to.equal(stockBefore);
+    });
+
+    it('TC-SEC-02b: a buyer cannot drain stock by cycling orders to timeout', async () => {
+      const { core, buyer, seller } = ctx;
+      // Listing with a single unit, i.e. the cheapest possible griefing target.
+      await (await core.connect(seller).listPhysicalProduct(PRICE, 1, 'ipfs://scarce')).wait();
+      const productId = 2n;
+      expect((await core.getProduct(productId)).stock).to.equal(1n);
+
+      // Three full reserve -> timeout -> refund cycles.
+      for (let i = 0; i < 3; i++) {
+        const orderId = await core.nextOrderId();
+        await (
+          await core.connect(buyer).createPhysicalOrder(
+            productId,
+            ethers.Wallet.createRandom().address,
+            EPK,
+            0,
+            randomFieldElement(),
+            'ipfs://s',
+            { value: PRICE + PRICE / 4n },
+          )
+        ).wait();
+        expect((await core.getProduct(productId)).stock).to.equal(0n);
+        await increaseTime(ACCEPT_TIMEOUT + 1);
+        await (await core.connect(buyer).cancelUnaccepted(orderId)).wait();
+        expect((await core.getProduct(productId)).stock).to.equal(1n);
+      }
+
+      // The listing is still purchasable after the griefing attempts.
+      const finalOrder = await core.nextOrderId();
+      await (
+        await core.connect(buyer).createPhysicalOrder(
+          productId,
+          ethers.Wallet.createRandom().address,
+          EPK,
+          0,
+          randomFieldElement(),
+          'ipfs://s',
+          { value: PRICE + PRICE / 4n },
+        )
+      ).wait();
+      expect((await core.getOrder(finalOrder)).status).to.equal(0n); // Paid
+      expect((await core.getProduct(productId)).stock).to.equal(0n);
     });
 
     it('refunds the buyer and penalises a seller who accepts but never ships', async () => {
@@ -136,7 +186,7 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
     it('rejects a physical cancel on a digital order and vice versa', async () => {
       const { core, seller } = ctx;
       await (
-        await core.connect(seller).listDigitalProduct(PRICE, 5, 'ipfs://digital', {
+        await core.connect(seller).listDigitalProduct(PRICE, 1, 'ipfs://digital', {
           plainRoot: ethers.hexlify(ethers.randomBytes(32)),
           encRoot: ethers.hexlify(ethers.randomBytes(32)),
           keyHash: ethers.hexlify(ethers.randomBytes(32)),
@@ -275,6 +325,29 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
       await expect(
         tree.setCore(await core.getAddress()),
       ).to.be.revertedWithCustomError(tree, 'AlreadyWired');
+    });
+
+    it('refuses to wire the tree to the zero address', async () => {
+      // Wiring is one-shot, so a zero address would brick `insert` forever.
+      // Use a fresh, still-unwired tree: the shared one is already attached.
+      const PoseidonT3 = await (await ethers.getContractFactory('PoseidonT3')).deploy();
+      await PoseidonT3.waitForDeployment();
+      const freshTree = await (
+        await ethers.getContractFactory('IncrementalPoseidonTree', {
+          libraries: { PoseidonT3: await PoseidonT3.getAddress() },
+        })
+      ).deploy();
+
+      await expect(freshTree.setCore(ethers.ZeroAddress)).to.be.revertedWithCustomError(
+        freshTree,
+        'ZeroAddress',
+      );
+      // Still unwired, so the real core can be attached afterwards.
+      expect(await freshTree.core()).to.equal(ethers.ZeroAddress);
+
+      const { core } = ctx;
+      await (await freshTree.setCore(await core.getAddress())).wait();
+      expect(await freshTree.core()).to.equal(await core.getAddress());
     });
   });
 
@@ -480,6 +553,8 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
     it('leaves nothing behind after a slash', async () => {
       const { core, seller, buyer } = ctx;
       const coreAddress = await core.getAddress();
+      const burnAddress = await core.BURN_ADDRESS();
+      const burnedBefore = await ethers.provider.getBalance(burnAddress);
 
       const orderId = await createOrder();
       await (await core.connect(seller).acceptPhysicalOrder(orderId, { value: PRICE })).wait();
@@ -488,8 +563,46 @@ describe('SecurityAttacks — liveness, authorisation, reentrancy, zero commissi
 
       expect((await core.getOrder(orderId)).status).to.equal(6n); // Slashed
       expect(await ethers.provider.getBalance(coreAddress)).to.equal(0n);
-      // Buyer got the price back, the two deposits were burned.
-      expect(await ctx.vault.pendingWithdrawals(buyer.address)).to.equal(PRICE);
+
+      // TC-SEC-05: the price is burned together with both deposits. Refunding
+      // the price here would let a buyer who DID receive a genuine item keep it
+      // for the cost of the 25% deposit alone (a guaranteed 0.75 P arbitrage),
+      // so an honest confirmation must be the strictly dominant strategy.
+      const burned = (await ethers.provider.getBalance(burnAddress)) - burnedBefore;
+      expect(burned).to.equal(PRICE + PRICE / 4n + PRICE);
+      expect(await ctx.vault.pendingWithdrawals(buyer.address)).to.equal(0n);
+    });
+
+    it('TC-SEC-05b: false accusation is strictly worse than confirming delivery', async () => {
+      const { core, seller, buyer, vault } = ctx;
+      const burnAddress = await core.BURN_ADDRESS();
+
+      // --- Path A: honest confirmation -> buyer gets the deposit back, 0 net.
+      const honestOrder = await createOrder();
+      await (await core.connect(seller).acceptPhysicalOrder(honestOrder, { value: PRICE })).wait();
+      await (await core.connect(seller).markShipped(honestOrder, 'ipfs://proof')).wait();
+      const pendingBeforeHonest = await vault.pendingWithdrawals(buyer.address);
+      await (await core.connect(buyer).confirmDelivery(honestOrder)).wait();
+      const honestNet = (await vault.pendingWithdrawals(buyer.address)) - pendingBeforeHonest;
+      expect(honestNet).to.equal(PRICE / 4n); // deposit refunded, price went to the seller
+
+      // --- Path B: false accusation -> buyer loses the whole price + deposit.
+      const burnBefore = await ethers.provider.getBalance(burnAddress);
+      const pendingBeforeSlash = await vault.pendingWithdrawals(buyer.address);
+      const slashOrder = await createOrder();
+      await (await core.connect(seller).acceptPhysicalOrder(slashOrder, { value: PRICE })).wait();
+      await (await core.connect(seller).markShipped(slashOrder, 'ipfs://proof')).wait();
+      await (await core.connect(buyer).triggerMutuallyAssuredSlash(slashOrder)).wait();
+
+      const slashNet = (await vault.pendingWithdrawals(buyer.address)) - pendingBeforeSlash;
+      expect(slashNet).to.equal(0n);
+      expect((await ethers.provider.getBalance(burnAddress)) - burnBefore).to.equal(
+        PRICE + PRICE / 4n + PRICE,
+      );
+
+      // Honest confirmation returns +0.25 P; a false accusation returns 0 while
+      // the buyer already paid P for goods worth P. Confirming dominates.
+      expect(honestNet).to.be.greaterThan(slashNet);
     });
 
     it('has no owner, fee collector or privileged withdrawal path', async () => {
@@ -659,7 +772,7 @@ describe('SecurityAttacks — listing RBAC, bounds and conservation', () => {
 
       const productId = await core.nextProductId();
       await (
-        await core.connect(seller).listDigitalProduct(PRICE_1, 5, 'ipfs://d', {
+        await core.connect(seller).listDigitalProduct(PRICE_1, 1, 'ipfs://d', {
           plainRoot: plaintext.plainRoot,
           encRoot: encrypted.encRoot,
           keyHash: encrypted.keyHash,
@@ -700,13 +813,14 @@ describe('SecurityAttacks — listing RBAC, bounds and conservation', () => {
       (PRICE_1 + PRICE_1); // digital fraud: price + collateral
     expect(totalIn).to.equal(ethers.parseEther('7.75'));
 
-    // Pending to the buyer: 0.25 (deposit) + 1.25 (refund) + 1.0 (slash refund) + 2.0 (fraud bounty)
+    // Pending to the buyer: 0.25 (deposit) + 1.25 (refund) + 0 (mutual slash
+    // refunds nothing) + 2.0 (fraud bounty) = 3.5
     const pending = await vault.pendingWithdrawals(buyer.address);
-    expect(pending).to.equal(ethers.parseEther('4.5'));
+    expect(pending).to.equal(ethers.parseEther('3.5'));
 
-    // Burned by the mutual assured destruction path: deposit + collateral.
+    // Burned by the mutual assured destruction path: price + deposit + collateral.
     const burned = (await ethers.provider.getBalance(burnAddress)) - burnBefore;
-    expect(burned).to.equal(ethers.parseEther('1.25'));
+    expect(burned).to.equal(ethers.parseEther('2.25'));
 
     // Everything else sits in the vault as stealth balances.
     const vaultBalance = await ethers.provider.getBalance(vaultAddress);

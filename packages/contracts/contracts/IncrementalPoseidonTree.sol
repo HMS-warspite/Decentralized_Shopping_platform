@@ -40,6 +40,7 @@ contract IncrementalPoseidonTree {
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     error NotDeployer();
+    error ZeroAddress();
     error AlreadyWired();
     error NotCore();
     error TreeFull();
@@ -90,6 +91,9 @@ contract IncrementalPoseidonTree {
      */
     function setCore(address core_) external {
         if (msg.sender != deployer) revert NotDeployer();
+        // A zero address would permanently brick the tree: `insert` could never
+        // be called again and the wiring can only happen once.
+        if (core_ == address(0)) revert ZeroAddress();
         if (core != address(0)) revert AlreadyWired();
         core = core_;
         emit CoreWired(core_);

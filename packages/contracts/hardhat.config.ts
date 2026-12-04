@@ -57,6 +57,20 @@ const config: HardhatUserConfig = {
         version: '0.8.24',
         settings: { ...baseSettings, viaIR: false },
       },
+      // The tree links PoseidonT3. Hardhat compiles every source in
+      // `paths.sources`, so without this override the tree would ALSO be built
+      // in the default job (Yul off), dragging PoseidonT3 in at ~29 KB — over
+      // EIP-170 — and producing a second, undeployable artifact for the same
+      // source name. Pinning the tree to the Yul-optimised job keeps exactly
+      // one PoseidonT3 artifact and it is always the deployable one.
+      'contracts/IncrementalPoseidonTree.sol': {
+        version: '0.8.24',
+        settings: {
+          ...baseSettings,
+          viaIR: false,
+          optimizer: { enabled: true, runs: 200, details: { yul: true } },
+        },
+      },
       // PoseidonT3 is a single giant inline-assembly function. Without the Yul
       // optimiser it balloons past the 24,576-byte EIP-170 limit and cannot be
       // deployed at all, so this one file keeps full Yul optimisation. It is a

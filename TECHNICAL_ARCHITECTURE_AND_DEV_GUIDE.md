@@ -212,7 +212,7 @@ $$d_S(R) = P \cdot \text{rate}(R), \quad \text{rate}(R) = \max\Big(\alpha_{\min}
    - 买家下单支付 $P + d_B$，其中 $P$ 为货款，$d_B = 0.25 \cdot P$ 为买家的诚实确认小额激励押金（比传统 Safe Remote Purchase 的 $2P$ 大幅降低门槛）。
    - 卖家接单锁入动态保证金 $d_S(R)$。
    - **正常履约**：买家确认收货 $\rightarrow$ 买家拿回 $d_B$，卖家获得 $P + d_S(R)$ 并进入其隐身地址，同时买家获得 ZK 匿名评价资格（Commitment 入树）。
-   - **防胁迫与“两败俱伤”威慑（Mutually Assured Burn / Slashing）**：如果卖家寄出假货，买家可触发 `burnAndSlash(orderId)`（或发起纠纷冻结）：买家主动放弃退回 $d_B$ 并销毁/罚没双方保证金，同时对卖家执行**重度信誉核爆（Reputation Slashing）**：$R_{\text{new}} = 0$，且卖家损失全部 $d_S(R)$ + 永久记录违约次数 `slashedCount++`。
+   - **防胁迫与“两败俱伤”威慑（Mutually Assured Burn / Slashing）**：如果卖家寄出假货，买家可触发 `triggerMutuallyAssuredSlash(orderId)`（或发起纠纷冻结）：买家主动放弃退回货款 $P$ 与 $d_B$，合约销毁 $P + d_B + d_S(R)$ 至黑洞地址（无人获益，零抽成），同时对卖家执行**重度信誉核爆（Reputation Slashing）**：$R_{\text{new}} = 0$，且卖家损失全部 $d_S(R)$ + 永久记录违约次数 `slashedCount++`。注意：这里**不退还货款**，否则收到真货的买家只需牺牲 $d_B$ 就能白拿商品，诚实确认将被严格劣势化。
    - 只要满足显性押金 + 隐性信誉折现损失大于单次欺诈获利，即：
      $$d_S(R) + \Delta V_{\text{future}}(R) > P$$
      高信誉卖家的严格占优策略永远是诚实履约。
@@ -442,7 +442,7 @@ component main { public [root, nullifierHash, productId, rating, reviewCidHash] 
    │     │         │    └─ 货款+d_S进隐身地址，退买家d_B，Review Commitment入树   │
    │     │         ├─ 买家超时未确认 claimTimeout() ──▶ Completed                │
    │     │         └─ 卖家寄假货 triggerMutuallyAssuredSlash() ──▶ Slashed       │
-   │     │              └─ 销毁双方保证金，退回部分/争议处理，卖家信誉 R 归零！      │
+   │     │              └─ 销毁 P + d_B + d_S（买家不获退款），卖家信誉 R 归零！    │
    │     └─ 卖家拒单/超时未接单 ──▶ Refunded (全额退买家)                         │
    │                                                                           │
    └───[轨道 B: 数字商品 Digital (FairSwap)]────────────────────────────────────┘

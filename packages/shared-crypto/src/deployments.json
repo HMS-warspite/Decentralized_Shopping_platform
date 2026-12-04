@@ -1,7 +1,7 @@
 {
   "chainId": 31337,
   "network": "hardhat",
-  "deployedAt": "2026-12-04T12:39:45.372Z",
+  "deployedAt": "2026-12-04T14:27:28.761Z",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
   "contracts": {
     "poseidonT3": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -30,12 +30,37 @@
       },
       {
         "type": "error",
-        "name": "IncorrectCollateral",
+        "name": "CannotBuyOwnProduct",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "ChallengeWindowActive",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "ChallengeWindowExpired",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "EthTransferFailed",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "ExcessiveCollateral",
         "inputs": []
       },
       {
         "type": "error",
         "name": "IncorrectPayment",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "InsufficientCollateral",
         "inputs": []
       },
       {
@@ -55,7 +80,17 @@
       },
       {
         "type": "error",
+        "name": "InvalidDigitalKey",
+        "inputs": []
+      },
+      {
+        "type": "error",
         "name": "InvalidDigitalMeta",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "InvalidDigitalStock",
         "inputs": []
       },
       {
@@ -65,7 +100,22 @@
       },
       {
         "type": "error",
-        "name": "InvalidKey",
+        "name": "InvalidEphemeralPubKey",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "InvalidMerkleProof",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "InvalidMerkleProofLength",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "InvalidOrderStatus",
         "inputs": []
       },
       {
@@ -75,12 +125,7 @@
       },
       {
         "type": "error",
-        "name": "InvalidPathLength",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "InvalidProof",
+        "name": "InvalidProductType",
         "inputs": []
       },
       {
@@ -90,27 +135,27 @@
       },
       {
         "type": "error",
-        "name": "InvalidState",
+        "name": "InvalidZKProof",
         "inputs": []
       },
       {
         "type": "error",
-        "name": "NoFraudProven",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "NotBuyer",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "NotSeller",
+        "name": "NoFraudDetected",
         "inputs": []
       },
       {
         "type": "error",
         "name": "NullifierAlreadyUsed",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "OnlyBuyer",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "OnlySeller",
         "inputs": []
       },
       {
@@ -130,22 +175,17 @@
       },
       {
         "type": "error",
-        "name": "ReviewCidMismatch",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "SelfTrade",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "TimeoutNotExpired",
+        "name": "ReviewCidHashMismatch",
         "inputs": []
       },
       {
         "type": "error",
         "name": "TimeoutNotReached",
+        "inputs": []
+      },
+      {
+        "type": "error",
+        "name": "UnknownMerkleRoot",
         "inputs": []
       },
       {
@@ -156,16 +196,6 @@
       {
         "type": "error",
         "name": "UnknownProduct",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "UnknownRoot",
-        "inputs": []
-      },
-      {
-        "type": "error",
-        "name": "WrongTrack",
         "inputs": []
       },
       {
@@ -219,6 +249,11 @@
             "type": "uint256",
             "name": "orderId",
             "indexed": true
+          },
+          {
+            "type": "bytes32",
+            "name": "key",
+            "indexed": false
           },
           {
             "type": "bytes32",
@@ -1319,12 +1354,12 @@
       },
       {
         "type": "error",
-        "name": "Expired",
+        "name": "EthTransferFailed",
         "inputs": []
       },
       {
         "type": "error",
-        "name": "FeeTooHigh",
+        "name": "FeeExceedsAmount",
         "inputs": []
       },
       {
@@ -1339,7 +1374,7 @@
       },
       {
         "type": "error",
-        "name": "InvalidPublicKey",
+        "name": "InvalidPublicKeyLength",
         "inputs": []
       },
       {
@@ -1374,6 +1409,11 @@
       },
       {
         "type": "error",
+        "name": "SignatureExpired",
+        "inputs": []
+      },
+      {
+        "type": "error",
         "name": "StringTooLong",
         "inputs": [
           {
@@ -1381,11 +1421,6 @@
             "name": "str"
           }
         ]
-      },
-      {
-        "type": "error",
-        "name": "TransferFailed",
-        "inputs": []
       },
       {
         "type": "error",

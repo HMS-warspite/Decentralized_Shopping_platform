@@ -59,7 +59,7 @@ describe('FairSwapDigital — encrypted BMT delivery and fraud proofs', () => {
     const { core, seller } = ctx;
     const productId = await core.nextProductId();
     await (
-      await core.connect(seller).listDigitalProduct(PRICE, 10, `ipfs://${cid}`, {
+      await core.connect(seller).listDigitalProduct(PRICE, 1, `ipfs://${cid}`, {
         plainRoot: fixture.plaintext.plainRoot,
         encRoot: fixture.encrypted.encRoot,
         keyHash: fixture.encrypted.keyHash,
@@ -347,7 +347,7 @@ describe('FairSwapDigital — edge cases and attack surface', () => {
     const { core, seller } = ctx;
     const productId = await core.nextProductId();
     await (
-      await core.connect(seller).listDigitalProduct(PRICE, 10, `ipfs://${cid}`, {
+      await core.connect(seller).listDigitalProduct(PRICE, 1, `ipfs://${cid}`, {
         plainRoot: fixture.plaintext.plainRoot,
         encRoot: fixture.encrypted.encRoot,
         keyHash: fixture.encrypted.keyHash,
@@ -633,5 +633,55 @@ describe('FairSwapDigital — edge cases and attack surface', () => {
     await expect(
       core.connect(seller).listDigitalProduct(PRICE, 1, 'ipfs://m', { ...meta, bmtDepth: 17 }),
     ).to.be.revertedWithCustomError(core, 'InvalidBmtDepth');
+  });
+
+  it('TC-FS-13: digital listings must have stock exactly 1 (no key reuse)', async () => {
+    const { core, seller } = ctx;
+    const fixture = buildHonestFixture('stock-guard');
+    const meta = {
+      plainRoot: fixture.plaintext.plainRoot,
+      encRoot: fixture.encrypted.encRoot,
+      keyHash: fixture.encrypted.keyHash,
+      bmtDepth: fixture.plaintext.depth,
+      encryptedFileCID: 'ipfs://stock-bmt',
+    };
+
+    // `revealDigitalKey` publishes the key on-chain, so a second sale of the
+    // same ciphertext would be decryptable by anyone reading the event log.
+    // The contract therefore refuses anything but a single-unit listing.
+    await expect(
+      core.connect(seller).listDigitalProduct(PRICE, 2, 'ipfs://stock', meta),
+    ).to.be.revertedWithCustomError(core, 'InvalidDigitalStock');
+
+    await expect(
+      core.connect(seller).listDigitalProduct(PRICE, 10, 'ipfs://stock', meta),
+    ).to.be.revertedWithCustomError(core, 'InvalidDigitalStock');
+
+    // Zero is rejected by the generic listing guard, still before any state change.
+    await expect(
+      core.connect(seller).listDigitalProduct(PRICE, 0, 'ipfs://stock', meta),
+    ).to.be.revertedWithCustomError(core, 'InvalidDigitalStock');
+
+    // stock == 1 is the only accepted value.
+    const productId = await core.nextProductId();
+    await (await core.connect(seller).listDigitalProduct(PRICE, 1, 'ipfs://stock', meta)).wait();
+    expect((await core.getProduct(productId)).stock).to.equal(1n);
+  });
+
+  it('TC-FS-14: DigitalKeyRevealed carries the key itself for frontend decryption', async () => {
+    const fixture = buildHonestFixture('event-key');
+    const productId = await listDigital(fixture, 'event-key');
+    const orderId = await openOrder(productId);
+    const { core, seller } = ctx;
+
+    await expect(core.connect(seller).revealDigitalKey(orderId, fixture.key))
+      .to.emit(core, 'DigitalKeyRevealed')
+      .withArgs(orderId, fixture.key, fixture.encrypted.keyHash);
+
+    // The buyer can decrypt straight from the log without an extra call.
+    const logs = await core.queryFilter(core.filters.DigitalKeyRevealed(), 0, 'latest');
+    const last = logs[logs.length - 1] as any;
+    expect(last.args.key).to.equal(fixture.key);
+    expect(last.args.keyHash).to.equal(fixture.encrypted.keyHash);
   });
 });

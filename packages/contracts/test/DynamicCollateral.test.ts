@@ -61,6 +61,21 @@ describe('DynamicCollateral — ln(1+R) curve and reputation engine', () => {
       // ln(e) should be ~1.0 with better than 1e-6 relative error.
       const lnE = await harness.lnWad(2718281828459045235n);
       expect(Math.abs(Number(lnE) - 1e18)).to.be.lessThan(1e12);
+
+      // ln(1) is exactly 0 — the boundary of the domain.
+      expect(await harness.lnWad(10n ** 18n)).to.equal(0n);
+    });
+
+    it('rejects inputs below 1 instead of returning a wrapped log', async () => {
+      // ln is negative below 1 and this library is unsigned on purpose, so the
+      // only safe answer is a revert. A wrong-sign `k * LN2_WAD` would silently
+      // inflate the collateral ratio.
+      await expect(harness.lnWad(10n ** 18n - 1n)).to.be.revertedWithCustomError(
+        harness,
+        'LnUndefined',
+      );
+      await expect(harness.lnWad(1n)).to.be.revertedWithCustomError(harness, 'LnUndefined');
+      await expect(harness.lnWad(0n)).to.be.revertedWithCustomError(harness, 'LnUndefined');
     });
 
     it('scales collateral linearly with price', async () => {
