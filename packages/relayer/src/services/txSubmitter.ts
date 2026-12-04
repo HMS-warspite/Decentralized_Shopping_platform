@@ -80,22 +80,27 @@ export class TxSubmitter {
   /**
    * Nonce for the next broadcast.
    *
-   * The chain is authoritative in both directions: if it reports a HIGHER value
-   * someone else (or a previous process) used nonces we have not seen; if it
-   * reports a LOWER value the chain was restarted (a `hardhat node` restart
-   * resets every account to nonce 0) or our pending transactions were dropped.
-   * Adopting the chain value in both directions is what keeps a long-running
-   * relayer usable across a dev-chain restart.
+   * The local counter is deliberately MONOTONIC between explicit resyncs:
+   *
+   *   - `undefined`            -> adopt the chain value (cold start / after a
+   *                               failed broadcast, where we no longer know
+   *                               whether the transaction reached the node);
+   *   - `chainNonce > local`   -> someone else advanced the account (external
+   *                               sender, previous process), so follow it;
+   *   - `chainNonce === 0`     -> the chain was restarted (a `hardhat node`
+   *                               restart resets every account to nonce 0),
+   *                               so reset instead of wedging forever.
+   *
+   * Everything else keeps `nextNonce`. That last point matters on a load
+   * balanced Sepolia RPC: the node we read from may be one block behind and
+   * still report the nonce we just used. Blindly adopting it would replay a
+   * burned nonce, so a merely-lower reading is ignored.
    */
   private async resolveNonce(): Promise<number> {
     const address = await this.signer.getAddress();
     const chainNonce = await this.provider.getTransactionCount(address, 'pending');
 
-    // Adopt the chain value on any disagreement. A LOWER value than we remember
-    // means the chain state we were tracking is gone (a `hardhat node` restart
-    // resets every account to nonce 0) or our transaction was dropped; keeping
-    // the stale counter would make every future broadcast fail forever.
-    if (this.nextNonce === undefined || chainNonce !== this.nextNonce) {
+    if (this.nextNonce === undefined || chainNonce > this.nextNonce || chainNonce === 0) {
       this.nextNonce = chainNonce;
     }
     return this.nextNonce;

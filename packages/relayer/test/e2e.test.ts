@@ -937,6 +937,36 @@ describe('supporting services', () => {
     expect(order).toEqual([1, 2]);
   });
 
+  it('keeps the local nonce when a lagging RPC reports a lower value', async () => {
+    // Load-balanced Sepolia endpoints can be one block behind and still report
+    // the nonce we just burned. Adopting that reading would replay it, so the
+    // counter must stay monotonic; only a genuine reset (0) may pull it back.
+    const { TxSubmitter } = await import('../src/services/txSubmitter');
+
+    let reported = 5;
+    const fakeProvider = { getTransactionCount: async () => reported } as any;
+    const fakeSigner = { getAddress: async () => '0x0000000000000000000000000000000000000001' } as any;
+    const submitter = new TxSubmitter(fakeSigner, fakeProvider);
+
+    const used: number[] = [];
+    const build = async (nonce: number) => {
+      used.push(nonce);
+      return {
+        hash: '0x1',
+        wait: async () => ({ hash: '0x1', blockNumber: 1, gasUsed: 1n }),
+      } as any;
+    };
+
+    await submitter.send(build); // adopts 5
+    reported = 5; // stale node: still reports the nonce we just used
+    await submitter.send(build); // must be 6
+    expect(used).toEqual([5, 6]);
+
+    reported = 0; // chain restarted (hardhat node reset)
+    await submitter.send(build); // must resync to 0
+    expect(used).toEqual([5, 6, 0]);
+  });
+
   it('canonicalises JSON so key order does not change the CID', () => {
     expect(stableStringify({ b: 1, a: 2 })).toBe(stableStringify({ a: 2, b: 1 }));
     expect(stableStringify({ a: [{ z: 1, y: 2 }] })).toBe('{"a":[{"y":2,"z":1}]}');
