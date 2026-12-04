@@ -122,25 +122,27 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     error UnknownOrder();
     error ProductInactive();
     error OutOfStock();
-    error WrongTrack();
-    error SelfTrade();
+    error InvalidProductType();
+    error CannotBuyOwnProduct();
     error IncorrectPayment();
-    error IncorrectCollateral();
-    error NotSeller();
-    error NotBuyer();
-    error InvalidState();
+    error InsufficientCollateral();
+    error ExcessiveCollateral();
+    error OnlySeller();
+    error OnlyBuyer();
+    error InvalidOrderStatus();
     error TimeoutNotReached();
-    error TimeoutNotExpired();
+    error ChallengeWindowActive();
+    error ChallengeWindowExpired();
     error InvalidBmtDepth();
     error InvalidDigitalMeta();
     error InvalidCommitment();
-    error InvalidKey();
-    error UnknownRoot();
+    error InvalidDigitalKey();
+    error UnknownMerkleRoot();
     error NullifierAlreadyUsed();
-    error ReviewCidMismatch();
+    error ReviewCidHashMismatch();
     error InvalidRating();
-    error InvalidProof();
-    error NoFraudProven();
+    error InvalidZKProof();
+    error NoFraudDetected();
 
     // ---------------------------------------------------------------------
     // Construction
@@ -197,7 +199,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     function toggleProductStatus(uint256 productId) external {
         Product storage product = _products[productId];
         if (product.id == 0) revert UnknownProduct();
-        if (product.seller != msg.sender) revert NotSeller();
+        if (product.seller != msg.sender) revert OnlySeller();
 
         product.isActive = !product.isActive;
         emit ProductStatusChanged(productId, product.isActive);
@@ -255,8 +257,8 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         string calldata encryptedShippingCID
     ) external payable nonReentrant returns (uint256 orderId) {
         Product storage product = _activeProduct(productId);
-        if (product.productType != ProductType.Physical) revert WrongTrack();
-        if (msg.sender == product.seller) revert SelfTrade();
+        if (product.productType != ProductType.Physical) revert InvalidProductType();
+        if (msg.sender == product.seller) revert CannotBuyOwnProduct();
         if (reviewCommitment == bytes32(0)) revert InvalidCommitment();
 
         uint256 deposit = (product.price * BUYER_DEPOSIT_BPS) / BPS_DENOMINATOR;
@@ -290,8 +292,8 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         bytes32 reviewCommitment
     ) external payable nonReentrant returns (uint256 orderId) {
         Product storage product = _activeProduct(productId);
-        if (product.productType != ProductType.Digital) revert WrongTrack();
-        if (msg.sender == product.seller) revert SelfTrade();
+        if (product.productType != ProductType.Digital) revert InvalidProductType();
+        if (msg.sender == product.seller) revert CannotBuyOwnProduct();
         if (reviewCommitment == bytes32(0)) revert InvalidCommitment();
         if (msg.value != product.price) revert IncorrectPayment();
 
@@ -318,7 +320,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         bytes32 reviewCommitment
     ) private returns (uint256 orderId) {
         if (stealthAddress == address(0)) revert ZeroAddress();
-        if (ephemeralPubKey.length != 33) revert InvalidKey();
+        if (ephemeralPubKey.length != 33) revert InvalidDigitalKey();
         // The commitment becomes a Poseidon leaf at settlement. A random 32-byte
         // value is >= the BN254 scalar field roughly 75% of the time, so reject
         // it here instead of letting `tree.insert` fail much later, after the
@@ -335,6 +337,11 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         order.productType = product.productType;
         order.price = product.price;
         order.buyerDeposit = buyerDeposit;
+        // Snapshot the collateral requirement at ORDER time, not at accept time.
+        // Otherwise a seller could complete an unrelated old order, farm a 5-star
+        // review, and then accept a pre-existing high-risk order at a much lower
+        // collateral ratio (TC-DC-07 front-running).
+        order.sellerCollateral = engine.collateralFor(product.seller, product.price);
         order.stealthAddress = stealthAddress;
         order.ephemeralPubKey = ephemeralPubKey;
         order.viewTag = viewTag;
@@ -362,14 +369,15 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
 
     function _accept(uint256 orderId, ProductType expectedTrack) private {
         Order storage order = _order(orderId);
-        if (order.status != OrderStatus.Paid) revert InvalidState();
-        if (order.productType != expectedTrack) revert WrongTrack();
-        if (msg.sender != order.seller) revert NotSeller();
+        if (order.status != OrderStatus.Paid) revert InvalidOrderStatus();
+        if (order.productType != expectedTrack) revert InvalidProductType();
+        if (msg.sender != order.seller) revert OnlySeller();
 
-        uint256 required = engine.collateralFor(order.seller, order.price);
-        if (msg.value != required) revert IncorrectCollateral();
+        // Uses the snapshot taken when the order was created.
+        uint256 required = order.sellerCollateral;
+        if (msg.value < required) revert InsufficientCollateral();
+        if (msg.value > required) revert ExcessiveCollateral();
 
-        order.sellerCollateral = required;
         order.status = OrderStatus.Accepted;
         order.stateUpdatedAt = block.timestamp;
 
@@ -382,9 +390,9 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
 
     function markShipped(uint256 orderId, string calldata shippingProofCID) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.status != OrderStatus.Accepted) revert InvalidState();
-        if (order.productType != ProductType.Physical) revert WrongTrack();
-        if (msg.sender != order.seller) revert NotSeller();
+        if (order.status != OrderStatus.Accepted) revert InvalidOrderStatus();
+        if (order.productType != ProductType.Physical) revert InvalidProductType();
+        if (msg.sender != order.seller) revert OnlySeller();
 
         order.shippingProofCID = shippingProofCID;
         order.status = OrderStatus.Shipped;
@@ -397,12 +405,12 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     ///         the rest of the challenge window.
     function confirmDelivery(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (msg.sender != order.buyer) revert NotBuyer();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
 
         if (order.productType == ProductType.Physical) {
-            if (order.status != OrderStatus.Shipped) revert InvalidState();
+            if (order.status != OrderStatus.Shipped) revert InvalidOrderStatus();
         } else {
-            if (order.status != OrderStatus.KeyRevealed) revert InvalidState();
+            if (order.status != OrderStatus.KeyRevealed) revert InvalidOrderStatus();
         }
 
         _settle(order);
@@ -411,8 +419,8 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Anyone may finalise a shipped order once the delivery window lapses.
     function claimDeliveryTimeout(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Physical) revert WrongTrack();
-        if (order.status != OrderStatus.Shipped) revert InvalidState();
+        if (order.productType != ProductType.Physical) revert InvalidProductType();
+        if (order.status != OrderStatus.Shipped) revert InvalidOrderStatus();
         if (block.timestamp < order.stateUpdatedAt + DELIVERY_TIMEOUT) revert TimeoutNotReached();
 
         _settle(order);
@@ -421,10 +429,10 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Buyer cancels because the seller accepted but never shipped.
     function cancelUnshipped(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Physical) revert WrongTrack();
-        if (order.status != OrderStatus.Accepted) revert InvalidState();
-        if (msg.sender != order.buyer) revert NotBuyer();
-        if (block.timestamp < order.stateUpdatedAt + SHIP_TIMEOUT) revert TimeoutNotExpired();
+        if (order.productType != ProductType.Physical) revert InvalidProductType();
+        if (order.status != OrderStatus.Accepted) revert InvalidOrderStatus();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
+        if (block.timestamp < order.stateUpdatedAt + SHIP_TIMEOUT) revert TimeoutNotReached();
 
         // Buyer is made whole and additionally receives the seller's collateral
         // as a penalty for non-delivery.
@@ -441,9 +449,9 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Buyer cancels because the seller never accepted the order.
     function cancelUnaccepted(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.status != OrderStatus.Paid) revert InvalidState();
-        if (msg.sender != order.buyer) revert NotBuyer();
-        if (block.timestamp < order.createdAt + ACCEPT_TIMEOUT) revert TimeoutNotExpired();
+        if (order.status != OrderStatus.Paid) revert InvalidOrderStatus();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
+        if (block.timestamp < order.createdAt + ACCEPT_TIMEOUT) revert TimeoutNotReached();
 
         uint256 refund = order.price + order.buyerDeposit;
         order.status = OrderStatus.Refunded;
@@ -464,9 +472,9 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
      */
     function triggerMutuallyAssuredSlash(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Physical) revert WrongTrack();
-        if (order.status != OrderStatus.Shipped) revert InvalidState();
-        if (msg.sender != order.buyer) revert NotBuyer();
+        if (order.productType != ProductType.Physical) revert InvalidProductType();
+        if (order.status != OrderStatus.Shipped) revert InvalidOrderStatus();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
 
         uint256 refund = order.price;
         uint256 burned = order.buyerDeposit + order.sellerCollateral;
@@ -489,12 +497,12 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Seller reveals the symmetric key, opening the challenge window.
     function revealDigitalKey(uint256 orderId, bytes32 key) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Digital) revert WrongTrack();
-        if (order.status != OrderStatus.Accepted) revert InvalidState();
-        if (msg.sender != order.seller) revert NotSeller();
+        if (order.productType != ProductType.Digital) revert InvalidProductType();
+        if (order.status != OrderStatus.Accepted) revert InvalidOrderStatus();
+        if (msg.sender != order.seller) revert OnlySeller();
 
         Product storage product = _products[order.productId];
-        if (keccak256(abi.encodePacked(key)) != product.digitalMeta.keyHash) revert InvalidKey();
+        if (keccak256(abi.encodePacked(key)) != product.digitalMeta.keyHash) revert InvalidDigitalKey();
 
         order.revealedKey = key;
         order.status = OrderStatus.KeyRevealed;
@@ -506,10 +514,10 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Buyer cancels because the seller never revealed the key.
     function cancelUnrevealed(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Digital) revert WrongTrack();
-        if (order.status != OrderStatus.Accepted) revert InvalidState();
-        if (msg.sender != order.buyer) revert NotBuyer();
-        if (block.timestamp < order.stateUpdatedAt + REVEAL_TIMEOUT) revert TimeoutNotExpired();
+        if (order.productType != ProductType.Digital) revert InvalidProductType();
+        if (order.status != OrderStatus.Accepted) revert InvalidOrderStatus();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
+        if (block.timestamp < order.stateUpdatedAt + REVEAL_TIMEOUT) revert TimeoutNotReached();
 
         uint256 refund = order.price + order.sellerCollateral;
         order.status = OrderStatus.Slashed;
@@ -541,7 +549,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
             siblings,
             product.digitalMeta.bmtDepth
         );
-        if (!proven) revert NoFraudProven();
+        if (!proven) revert NoFraudDetected();
 
         _convictDigitalFraud(order);
     }
@@ -575,7 +583,7 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
             rightSiblings,
             product.digitalMeta.bmtDepth
         );
-        if (!proven) revert NoFraudProven();
+        if (!proven) revert NoFraudDetected();
 
         _convictDigitalFraud(order);
     }
@@ -583,19 +591,19 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
     /// @notice Settle an honest digital order once the challenge window expires.
     function finalizeDigitalOrder(uint256 orderId) external nonReentrant {
         Order storage order = _order(orderId);
-        if (order.productType != ProductType.Digital) revert WrongTrack();
-        if (order.status != OrderStatus.KeyRevealed) revert InvalidState();
-        if (block.timestamp < order.stateUpdatedAt + CHALLENGE_WINDOW) revert TimeoutNotReached();
+        if (order.productType != ProductType.Digital) revert InvalidProductType();
+        if (order.status != OrderStatus.KeyRevealed) revert InvalidOrderStatus();
+        if (block.timestamp < order.stateUpdatedAt + CHALLENGE_WINDOW) revert ChallengeWindowActive();
 
         _settle(order);
     }
 
     function _digitalOrderInChallenge(uint256 orderId) private view returns (Order storage order) {
         order = _order(orderId);
-        if (order.productType != ProductType.Digital) revert WrongTrack();
-        if (order.status != OrderStatus.KeyRevealed) revert InvalidState();
-        if (msg.sender != order.buyer) revert NotBuyer();
-        if (block.timestamp >= order.stateUpdatedAt + CHALLENGE_WINDOW) revert TimeoutNotReached();
+        if (order.productType != ProductType.Digital) revert InvalidProductType();
+        if (order.status != OrderStatus.KeyRevealed) revert InvalidOrderStatus();
+        if (msg.sender != order.buyer) revert OnlyBuyer();
+        if (block.timestamp >= order.stateUpdatedAt + CHALLENGE_WINDOW) revert ChallengeWindowExpired();
     }
 
     /// @dev Fraud is proven: refund the buyer in full and hand them the
@@ -678,20 +686,20 @@ contract ShadowBazaarCore is IShadowBazaar, ReentrancyGuard {
         string calldata reviewCid
     ) external nonReentrant {
         if (rating < 1 || rating > 5) revert InvalidRating();
-        if (!tree.isKnownRoot(root)) revert UnknownRoot();
+        if (!tree.isKnownRoot(root)) revert UnknownMerkleRoot();
         if (usedNullifiers[bytes32(nullifierHash)]) revert NullifierAlreadyUsed();
 
         // The relayer must not be able to swap in a different review body: the
         // CID hash is recomputed here and compared with the proven signal.
         if (uint256(keccak256(bytes(reviewCid))) % SNARK_SCALAR_FIELD != reviewCidHash) {
-            revert ReviewCidMismatch();
+            revert ReviewCidHashMismatch();
         }
 
         Product storage product = _products[productId];
         if (product.id == 0) revert UnknownProduct();
 
         uint256[5] memory publicSignals = [root, nullifierHash, productId, rating, reviewCidHash];
-        if (!verifier.verifyProof(a, b, c, publicSignals)) revert InvalidProof();
+        if (!verifier.verifyProof(a, b, c, publicSignals)) revert InvalidZKProof();
 
         usedNullifiers[bytes32(nullifierHash)] = true;
         reviewsByProduct[productId] += 1;

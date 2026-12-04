@@ -49,7 +49,11 @@ const config: HardhatUserConfig = {
         version: '0.8.24',
         settings: { ...baseSettings, viaIR: false },
       },
-      'contracts/test-harness/FixedPointLogHarness.sol': {
+      'contracts/test/FixedPointLogHarness.sol': {
+        version: '0.8.24',
+        settings: { ...baseSettings, viaIR: false },
+      },
+      'contracts/test/PoseidonHarness.sol': {
         version: '0.8.24',
         settings: { ...baseSettings, viaIR: false },
       },

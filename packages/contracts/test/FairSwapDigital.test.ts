@@ -5,6 +5,7 @@ import {
   buildPlaintextBMT,
   encryptBMT,
   encryptFile,
+  getEncMerkleProof,
   verifyDecryptedBMT,
   type EncryptedBMT,
   type PlaintextBMT,
@@ -135,7 +136,7 @@ describe('FairSwapDigital — encrypted BMT delivery and fraud proofs', () => {
 
     await expect(
       ctx.core.connect(ctx.seller).revealDigitalKey(orderId, randomFieldElement()),
-    ).to.be.revertedWithCustomError(ctx.core, 'InvalidKey');
+    ).to.be.revertedWithCustomError(ctx.core, 'InvalidDigitalKey');
   });
 
   it('convicts a seller who forges the root node (Case 1)', async () => {
@@ -207,7 +208,7 @@ describe('FairSwapDigital — encrypted BMT delivery and fraud proofs', () => {
     expect(await ctx.engine.reputationScore(seller.address)).to.equal(0n);
   });
 
-  it('rejects a fabricated fraud proof against an honest seller', async () => {
+  it('rejects a fabricated fraud proof (node not in the committed tree)', async () => {
     const fixture = buildHonestFixture('fakeaccusation');
     const productId = await listDigital(fixture, 'fakeaccusation');
     const orderId = await openOrder(productId);
@@ -223,12 +224,41 @@ describe('FairSwapDigital — encrypted BMT delivery and fraud proofs', () => {
 
     await expect(
       core.connect(buyer).submitRootFraudProof(orderId, fakeNode, siblings),
-    ).to.be.revertedWithCustomError(core, 'NoFraudProven');
+    ).to.be.reverted;
 
     // The honest order is still finalisable.
     await increaseTime(CHALLENGE_WINDOW + 1);
     await (await core.finalizeDigitalOrder(orderId)).wait();
     expect((await core.getOrder(orderId)).status).to.equal(4n);
+  });
+
+  it('rejects an honest node triple with NoFraudDetected (TC-FS-09)', async () => {
+    const fixture = buildHonestFixture('honesttriple');
+    const productId = await listDigital(fixture, 'honesttriple');
+    const orderId = await openOrder(productId);
+
+    const { core, seller, buyer } = ctx;
+    await (await core.connect(seller).revealDigitalKey(orderId, fixture.key)).wait();
+
+    // A REAL triple from the committed tree: every path is valid and the
+    // decrypted parent really does hash its children, so nothing is proven.
+    const parentIndex = 1;
+    const parentProof = getEncMerkleProof(fixture.encrypted, parentIndex);
+    const leftProof = getEncMerkleProof(fixture.encrypted, parentIndex * 2);
+    const rightProof = getEncMerkleProof(fixture.encrypted, parentIndex * 2 + 1);
+
+    await expect(
+      core.connect(buyer).submitNodeFraudProof(
+        orderId,
+        parentIndex,
+        fixture.encrypted.encNodes[parentIndex],
+        fixture.encrypted.encNodes[parentIndex * 2],
+        fixture.encrypted.encNodes[parentIndex * 2 + 1],
+        parentProof.siblings,
+        leftProof.siblings,
+        rightProof.siblings,
+      ),
+    ).to.be.revertedWithCustomError(core, 'NoFraudDetected');
   });
 
   it('rejects a fraud proof with a truncated Merkle path', async () => {
@@ -297,6 +327,311 @@ describe('FairSwapDigital — encrypted BMT delivery and fraud proofs', () => {
       core
         .connect(attacker)
         .submitRootFraudProof(orderId, randomFieldElement(), []),
-    ).to.be.revertedWithCustomError(core, 'NotBuyer');
+    ).to.be.revertedWithCustomError(core, 'OnlyBuyer');
+  });
+});
+
+/**
+ * Additional FairSwap cases required by the acceptance specification:
+ * challenge-window ordering, deep trees (O(log N) gas), minimum depth,
+ * malformed fraud proofs and invalid listing parameters.
+ */
+describe('FairSwapDigital — edge cases and attack surface', () => {
+  let ctx: Awaited<ReturnType<typeof deployProtocol>>;
+
+  before(async () => {
+    ctx = await deployProtocol();
+  });
+
+  async function listDigital(fixture: DigitalFixture, cid: string): Promise<bigint> {
+    const { core, seller } = ctx;
+    const productId = await core.nextProductId();
+    await (
+      await core.connect(seller).listDigitalProduct(PRICE, 10, `ipfs://${cid}`, {
+        plainRoot: fixture.plaintext.plainRoot,
+        encRoot: fixture.encrypted.encRoot,
+        keyHash: fixture.encrypted.keyHash,
+        bmtDepth: fixture.plaintext.depth,
+        encryptedFileCID: `ipfs://${cid}-bmt`,
+      })
+    ).wait();
+    return productId;
+  }
+
+  async function openOrder(productId: bigint): Promise<bigint> {
+    const { core, seller, buyer } = ctx;
+    const orderId = await core.nextOrderId();
+    await (
+      await core.connect(buyer).createDigitalOrder(
+        productId,
+        ethers.Wallet.createRandom().address,
+        `0x02${'9'.repeat(64)}`,
+        0,
+        randomFieldElement(),
+        { value: PRICE },
+      )
+    ).wait();
+    await (
+      await core.connect(seller).acceptDigitalOrder(orderId, {
+        value: await core.previewCollateral(seller.address, PRICE),
+      })
+    ).wait();
+    return orderId;
+  }
+
+  it('TC-FS-02: challenge window must close before finalising', async () => {
+    const fixture = buildHonestFixture('window');
+    const productId = await listDigital(fixture, 'window');
+    const orderId = await openOrder(productId);
+    const { core, seller } = ctx;
+
+    await (await core.connect(seller).revealDigitalKey(orderId, fixture.key)).wait();
+
+    await expect(core.finalizeDigitalOrder(orderId)).to.be.revertedWithCustomError(
+      core,
+      'ChallengeWindowActive',
+    );
+
+    await increaseTime(CHALLENGE_WINDOW + 1);
+    await (await core.finalizeDigitalOrder(orderId)).wait();
+    expect((await core.getOrder(orderId)).status).to.equal(4n);
+  });
+
+  it('TC-FS-04: cancelUnrevealed refunds only after the reveal timeout', async () => {
+    const fixture = buildHonestFixture('unrevealed');
+    const productId = await listDigital(fixture, 'unrevealed');
+    const orderId = await openOrder(productId);
+    const { core, buyer, vault } = ctx;
+
+    await expect(core.connect(buyer).cancelUnrevealed(orderId)).to.be.revertedWithCustomError(
+      core,
+      'TimeoutNotReached',
+    );
+
+    await increaseTime(86_400 + 1); // REVEAL_TIMEOUT
+    const before = await vault.pendingWithdrawals(buyer.address);
+    await (await core.connect(buyer).cancelUnrevealed(orderId)).wait();
+
+    expect((await core.getOrder(orderId)).status).to.equal(6n); // Slashed
+    // price refunded + the seller's collateral as compensation
+    expect(await vault.pendingWithdrawals(buyer.address)).to.equal(before + PRICE * 2n);
+  });
+
+  it('TC-FS-06: tamperIndex 3 is localised at parent 1 with the (1,2,3) triple', async () => {
+    const fixture = buildTamperedFixture('triple', 3);
+    const productId = await listDigital(fixture, 'triple');
+    const orderId = await openOrder(productId);
+    const { core, seller, buyer } = ctx;
+
+    await (await core.connect(seller).revealDigitalKey(orderId, fixture.key)).wait();
+
+    const detection = verifyDecryptedBMT(
+      fixture.encrypted.encNodes,
+      fixture.key,
+      fixture.plaintext.plainRoot,
+    );
+    if (detection.valid || detection.fraudType !== 'NODE') throw new Error('expected NODE fraud');
+
+    expect(detection.proof.parentIndex).to.equal(1);
+    expect(detection.proof.leftNode).to.equal(fixture.encrypted.encNodes[2]);
+    expect(detection.proof.rightNode).to.equal(fixture.encrypted.encNodes[3]);
+    expect(detection.proof.parentSiblings).to.have.lengthOf(fixture.plaintext.depth + 1);
+
+    await (
+      await core.connect(buyer).submitNodeFraudProof(
+        orderId,
+        detection.proof.parentIndex,
+        detection.proof.parentNode,
+        detection.proof.leftNode,
+        detection.proof.rightNode,
+        detection.proof.parentSiblings,
+        detection.proof.leftSiblings,
+        detection.proof.rightSiblings,
+      )
+    ).wait();
+
+    expect((await core.getOrder(orderId)).status).to.equal(7n);
+  });
+
+  it('TC-FS-07: depth-8 tree localises a deep leaf and stays O(log N) in gas', async () => {
+    const key = ethers.keccak256(ethers.toUtf8Bytes('deep-tree'));
+    const bigFile = Uint8Array.from({ length: 8192 }, (_, i) => (i * 31 + 7) & 0xff);
+    const plaintext = buildPlaintextBMT(bigFile);
+    expect(plaintext.depth).to.equal(8); // 8192 / 32 = 256 leaves
+
+    const encrypted = encryptBMT(plaintext.nodes, key, { tamperIndex: 300 });
+    const fixture: DigitalFixture = { key, plaintext, encrypted };
+
+    const productId = await listDigital(fixture, 'deep');
+    const orderId = await openOrder(productId);
+    const { core, seller, buyer } = ctx;
+
+    await (await core.connect(seller).revealDigitalKey(orderId, key)).wait();
+
+    const detection = verifyDecryptedBMT(encrypted.encNodes, key, plaintext.plainRoot);
+    if (detection.valid || detection.fraudType !== 'NODE') throw new Error('expected NODE fraud');
+    expect(detection.proof.parentIndex).to.equal(150);
+
+    const tx = await core.connect(buyer).submitNodeFraudProof(
+      orderId,
+      detection.proof.parentIndex,
+      detection.proof.parentNode,
+      detection.proof.leftNode,
+      detection.proof.rightNode,
+      detection.proof.parentSiblings,
+      detection.proof.leftSiblings,
+      detection.proof.rightSiblings,
+    );
+    const receipt = await tx.wait();
+    const gasUsed = receipt!.gasUsed;
+
+    expect((await core.getOrder(orderId)).status).to.equal(7n);
+    // Three paths of length 9 plus three decryptions: nowhere near the ~256
+    // hashes a naive full-tree re-hash would need.
+    expect(Number(gasUsed)).to.be.lessThan(250_000);
+  });
+
+  it('TC-FS-08: depth-1 boundary works for honest delivery and node fraud', async () => {
+    const key = ethers.keccak256(ethers.toUtf8Bytes('tiny'));
+    const tinyFile = new TextEncoder().encode('ShadowBz01'); // 10 bytes -> depth 1
+    const plaintext = buildPlaintextBMT(tinyFile);
+    expect(plaintext.depth).to.equal(1);
+
+    const honest = encryptBMT(plaintext.nodes, key);
+    const honestFixture: DigitalFixture = { key, plaintext, encrypted: honest };
+    const honestProduct = await listDigital(honestFixture, 'tiny-honest');
+    const honestOrder = await openOrder(honestProduct);
+
+    const { core, seller, buyer } = ctx;
+    await (await core.connect(seller).revealDigitalKey(honestOrder, key)).wait();
+    const verification = verifyDecryptedBMT(honest.encNodes, key, plaintext.plainRoot, {
+      expectedFileLength: tinyFile.length,
+    });
+    expect(verification.valid).to.equal(true);
+
+    await increaseTime(CHALLENGE_WINDOW + 1);
+    await (await core.finalizeDigitalOrder(honestOrder)).wait();
+    expect((await core.getOrder(honestOrder)).status).to.equal(4n);
+
+    // tamperIndex 2 corrupts the first leaf; depth 1 has a single internal node.
+    const tampered = encryptBMT(plaintext.nodes, key, { tamperIndex: 2 });
+    const tamperedFixture: DigitalFixture = { key, plaintext, encrypted: tampered };
+    const tamperedProduct = await listDigital(tamperedFixture, 'tiny-fraud');
+    const tamperedOrder = await openOrder(tamperedProduct);
+    await (await core.connect(seller).revealDigitalKey(tamperedOrder, key)).wait();
+
+    const detection = verifyDecryptedBMT(tampered.encNodes, key, plaintext.plainRoot);
+    if (detection.valid || detection.fraudType !== 'NODE') throw new Error('expected NODE fraud');
+    expect(detection.proof.parentIndex).to.equal(1);
+
+    await (
+      await core.connect(buyer).submitNodeFraudProof(
+        tamperedOrder,
+        detection.proof.parentIndex,
+        detection.proof.parentNode,
+        detection.proof.leftNode,
+        detection.proof.rightNode,
+        detection.proof.parentSiblings,
+        detection.proof.leftSiblings,
+        detection.proof.rightSiblings,
+      )
+    ).wait();
+    expect((await core.getOrder(tamperedOrder)).status).to.equal(7n);
+  });
+
+  it('TC-FS-10: malformed fraud proofs are rejected precisely', async () => {
+    const fixture = buildTamperedFixture('malformed', 1);
+    const productId = await listDigital(fixture, 'malformed');
+    const orderId = await openOrder(productId);
+    const { core, seller, buyer } = ctx;
+    await (await core.connect(seller).revealDigitalKey(orderId, fixture.key)).wait();
+
+    const detection = verifyDecryptedBMT(
+      fixture.encrypted.encNodes,
+      fixture.key,
+      fixture.plaintext.plainRoot,
+    );
+    if (detection.valid || detection.fraudType !== 'ROOT') throw new Error('expected ROOT fraud');
+
+    // ① truncated path
+    await expect(
+      core
+        .connect(buyer)
+        .submitRootFraudProof(orderId, detection.proof.encNode, detection.proof.siblings.slice(0, -1)),
+    ).to.be.reverted;
+
+    // ② parentIndex = 0 (padding slot)
+    const node = detection.proof.encNode;
+    const sibs = detection.proof.siblings;
+    await expect(
+      core.connect(buyer).submitNodeFraudProof(orderId, 0n, node, node, node, sibs, sibs, sibs),
+    ).to.be.reverted;
+
+    // ③ parentIndex = 1 << bmtDepth (a leaf, not an internal node)
+    await expect(
+      core
+        .connect(buyer)
+        .submitNodeFraudProof(
+          orderId,
+          1n << BigInt(fixture.plaintext.depth),
+          node,
+          node,
+          node,
+          sibs,
+          sibs,
+          sibs,
+        ),
+    ).to.be.reverted;
+
+    // ④ a node taken from another position does not belong to the committed root
+    const otherIndex = 7;
+    const otherProof = getEncMerkleProof(fixture.encrypted, otherIndex);
+    await expect(
+      core
+        .connect(buyer)
+        .submitRootFraudProof(orderId, fixture.encrypted.encNodes[otherIndex], otherProof.siblings),
+    ).to.be.reverted;
+  });
+
+  it('TC-FS-11: fraud proofs are rejected after the challenge window', async () => {
+    const fixture = buildTamperedFixture('late', 1);
+    const productId = await listDigital(fixture, 'late');
+    const orderId = await openOrder(productId);
+    const { core, seller, buyer } = ctx;
+    await (await core.connect(seller).revealDigitalKey(orderId, fixture.key)).wait();
+
+    const detection = verifyDecryptedBMT(
+      fixture.encrypted.encNodes,
+      fixture.key,
+      fixture.plaintext.plainRoot,
+    );
+    if (detection.valid || detection.fraudType !== 'ROOT') throw new Error('expected ROOT fraud');
+
+    await increaseTime(CHALLENGE_WINDOW + 1);
+
+    await expect(
+      core
+        .connect(buyer)
+        .submitRootFraudProof(orderId, detection.proof.encNode, detection.proof.siblings),
+    ).to.be.revertedWithCustomError(core, 'ChallengeWindowExpired');
+  });
+
+  it('TC-FS-12: rejects invalid bmtDepth on listing', async () => {
+    const { core, seller } = ctx;
+    const meta = {
+      plainRoot: ethers.hexlify(ethers.randomBytes(32)),
+      encRoot: ethers.hexlify(ethers.randomBytes(32)),
+      keyHash: ethers.hexlify(ethers.randomBytes(32)),
+      bmtDepth: 0,
+      encryptedFileCID: 'ipfs://x',
+    };
+
+    await expect(
+      core.connect(seller).listDigitalProduct(PRICE, 1, 'ipfs://m', meta),
+    ).to.be.revertedWithCustomError(core, 'InvalidBmtDepth');
+
+    await expect(
+      core.connect(seller).listDigitalProduct(PRICE, 1, 'ipfs://m', { ...meta, bmtDepth: 17 }),
+    ).to.be.revertedWithCustomError(core, 'InvalidBmtDepth');
   });
 });

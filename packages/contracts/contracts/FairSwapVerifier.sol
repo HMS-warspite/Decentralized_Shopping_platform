@@ -43,9 +43,10 @@ library FairSwapVerifier {
     uint256 internal constant ROOT_INDEX = 1;
 
     error InvalidBmtDepth();
-    error InvalidPathLength();
+    error InvalidMerkleProofLength();
     error InvalidRootIndex();
     error InvalidParentIndex();
+    error InvalidMerkleProof();
     error InvalidEncRoot();
 
     /**
@@ -71,7 +72,7 @@ library FairSwapVerifier {
         uint8 bmtDepth
     ) internal pure returns (bool) {
         if (bmtDepth < MIN_BMT_DEPTH || bmtDepth > MAX_BMT_DEPTH) revert InvalidBmtDepth();
-        if (siblings.length != uint256(bmtDepth) + 1) revert InvalidPathLength();
+        if (siblings.length != uint256(bmtDepth) + 1) revert InvalidMerkleProofLength();
         if (index >= (uint256(1) << (uint256(bmtDepth) + 1))) revert InvalidParentIndex();
 
         bytes32 hash = hashEncLeaf(index, encNode);
@@ -112,12 +113,12 @@ library FairSwapVerifier {
         uint8 bmtDepth
     ) internal pure returns (bool proven) {
         if (bmtDepth < MIN_BMT_DEPTH || bmtDepth > MAX_BMT_DEPTH) revert InvalidBmtDepth();
-        if (siblings.length != uint256(bmtDepth) + 1) revert InvalidPathLength();
+        if (siblings.length != uint256(bmtDepth) + 1) revert InvalidMerkleProofLength();
         if (encRoot == bytes32(0)) revert InvalidEncRoot();
 
         // E[1] must genuinely belong to the committed ciphertext root.
         if (!verifyEncMerkleProof(ROOT_INDEX, encNode, siblings, encRoot, bmtDepth)) {
-            return false;
+            revert InvalidMerkleProof();
         }
 
         return decryptNode(encNode, key, ROOT_INDEX) != plainRoot;
@@ -154,13 +155,13 @@ library FairSwapVerifier {
         uint256 rightIndex = leftIndex + 1;
 
         if (!verifyEncMerkleProof(parentIndex, parentNode, parentSiblings, encRoot, bmtDepth)) {
-            return false;
+            revert InvalidMerkleProof();
         }
         if (!verifyEncMerkleProof(leftIndex, leftNode, leftSiblings, encRoot, bmtDepth)) {
-            return false;
+            revert InvalidMerkleProof();
         }
         if (!verifyEncMerkleProof(rightIndex, rightNode, rightSiblings, encRoot, bmtDepth)) {
-            return false;
+            revert InvalidMerkleProof();
         }
 
         bytes32 parent = decryptNode(parentNode, key, parentIndex);

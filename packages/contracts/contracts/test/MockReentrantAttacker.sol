@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {StealthEscrowVault} from "../StealthEscrowVault.sol";
 
-interface ICoreOrders {
+interface ICoreForAttacker {
     function createPhysicalOrder(
         uint256 productId,
         address stealthAddress,
@@ -14,25 +14,27 @@ interface ICoreOrders {
     ) external payable returns (uint256 orderId);
 
     function cancelUnaccepted(uint256 orderId) external;
+
+    function confirmDelivery(uint256 orderId) external;
 }
 
 /**
- * @title ReentrantReceiver
- * @notice Test-only attacker that re-enters the vault from its `receive` hook.
+ * @title MockReentrantAttacker
+ * @notice Test-only contract that re-enters the vault from its `receive` hook.
  *
- * It behaves like a legitimate buyer (places an order, waits out the accept
- * timeout, cancels) so the vault credits it a real pending balance, then tries
- * to withdraw a second time from inside the ETH transfer callback.
+ * It can act as a normal buyer (so it accumulates a real pending balance) and
+ * as a stealth recipient (so it accumulates a real stealth balance). On the
+ * first incoming ETH transfer it attempts a second withdrawal; the inner call
+ * is wrapped in try/catch so the outer transfer still succeeds and the test can
+ * assert the economic outcome — the balance is paid out exactly once.
  *
- * The inner call is wrapped in try/catch on purpose: if the attacker let the
- * revert bubble up, the outer transfer would fail and the test could not tell
- * "reentrancy blocked" apart from "attacker is broken". Catching it lets the
- * test assert the economic outcome instead — the balance is withdrawn exactly
- * once.
+ * Two different balances are used on purpose: re-entering `withdrawPending`
+ * while receiving a stealth payout cannot be stopped by the CEI zeroing of the
+ * *stealth* balance, so it isolates the `ReentrancyGuard` itself.
  */
-contract ReentrantReceiver {
+contract MockReentrantAttacker {
     StealthEscrowVault public immutable vault;
-    ICoreOrders public immutable core;
+    ICoreForAttacker public immutable core;
     bytes public ephemeralPubKey;
 
     uint256 public orderId;
@@ -42,12 +44,12 @@ contract ReentrantReceiver {
     bool public reentryBlocked;
 
     constructor(address core_, address vault_, bytes memory ephemeralPubKey_) {
-        core = ICoreOrders(core_);
+        core = ICoreForAttacker(core_);
         vault = StealthEscrowVault(vault_);
         ephemeralPubKey = ephemeralPubKey_;
     }
 
-    /// @notice Create a physical order with this contract as the buyer.
+    /// @notice Place an order with this contract as buyer AND stealth recipient.
     function placeOrder(uint256 productId, bytes32 commitment) external payable {
         orderId = core.createPhysicalOrder{value: msg.value}(
             productId,
@@ -59,13 +61,19 @@ contract ReentrantReceiver {
         );
     }
 
-    /// @notice Cancel after the accept timeout, which credits this contract.
-    function cancel() external {
-        core.cancelUnaccepted(orderId);
+    function confirmOrder(uint256 id) external {
+        core.confirmDelivery(id);
     }
 
-    /// @notice Start the withdrawal that triggers the callback.
-    function withdraw() external {
+    function cancelOrder(uint256 id) external {
+        core.cancelUnaccepted(id);
+    }
+
+    function withdrawStealth() external {
+        vault.withdraw();
+    }
+
+    function withdrawPending() external {
         vault.withdrawPending();
     }
 
@@ -74,6 +82,7 @@ contract ReentrantReceiver {
         _attacking = true;
         reentryAttempted = true;
 
+        // Target a DIFFERENT bucket than the one currently being paid out.
         try vault.withdrawPending() {
             reentryBlocked = false;
         } catch {

@@ -45,16 +45,16 @@ contract StealthEscrowVault is EIP712, ReentrancyGuard {
     error NotCore();
     error AlreadyRegistered();
     error NotRegistered();
-    error InvalidPublicKey();
+    error InvalidPublicKeyLength();
     error ZeroAddress();
     error ZeroAmount();
     error NothingToWithdraw();
     error InsufficientBalance();
-    error FeeTooHigh();
+    error FeeExceedsAmount();
     error InvalidNonce();
-    error Expired();
+    error SignatureExpired();
     error InvalidSignature();
-    error TransferFailed();
+    error EthTransferFailed();
 
     /// @notice The only address allowed to credit balances.
     address public immutable core;
@@ -123,7 +123,7 @@ contract StealthEscrowVault is EIP712, ReentrancyGuard {
     ) external {
         if (_identities[msg.sender].registered) revert AlreadyRegistered();
         if (spendingPubKey.length != 33 || viewingPubKey.length != 33) {
-            revert InvalidPublicKey();
+            revert InvalidPublicKeyLength();
         }
 
         _identities[msg.sender] = IShadowBazaar.UserIdentity({
@@ -228,10 +228,10 @@ contract StealthEscrowVault is EIP712, ReentrancyGuard {
         bytes calldata signature
     ) external nonReentrant {
         if (w.stealthAddress == address(0) || w.recipient == address(0)) revert ZeroAddress();
-        if (block.timestamp > w.deadline) revert Expired();
+        if (block.timestamp > w.deadline) revert SignatureExpired();
         if (w.nonce != withdrawalNonces[w.stealthAddress]) revert InvalidNonce();
         if (w.amount == 0) revert ZeroAmount();
-        if (w.relayerFee > w.amount) revert FeeTooHigh();
+        if (w.relayerFee > w.amount) revert FeeExceedsAmount();
 
         uint256 balance = stealthBalances[w.stealthAddress];
         if (w.amount > balance) revert InsufficientBalance();
@@ -303,6 +303,6 @@ contract StealthEscrowVault is EIP712, ReentrancyGuard {
     function _send(address to, uint256 amount) private {
         if (amount == 0) return;
         (bool ok, ) = payable(to).call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        if (!ok) revert EthTransferFailed();
     }
 }

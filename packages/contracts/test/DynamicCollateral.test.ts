@@ -184,7 +184,7 @@ describe('DynamicCollateral — ln(1+R) curve and reputation engine', () => {
 
       await expect(
         core.connect(seller).acceptPhysicalOrder(1, { value: price / 2n }),
-      ).to.be.revertedWithCustomError(core, 'IncorrectCollateral');
+      ).to.be.revertedWithCustomError(core, 'InsufficientCollateral');
 
       await expect(core.connect(seller).acceptPhysicalOrder(1, { value: price })).to.emit(
         core,
