@@ -54,10 +54,21 @@ FORCE_SETUP="${FORCE_SETUP:-0}"
 BUILD_DIR="build"
 ARTIFACTS_DIR="artifacts"
 CONTRACTS_DIR="../../packages/contracts/contracts"
-FRONTEND_ZK_DIR="../../packages/frontend/public/zk"
 BIN_DIR="bin"
 
-mkdir -p "${BUILD_DIR}" "${ARTIFACTS_DIR}" "${BIN_DIR}" "${CONTRACTS_DIR}" "${FRONTEND_ZK_DIR}"
+# The authoritative, git-tracked artifact triple plus the stamp that ties it to
+# the circuit. Everything else under build/ is throwaway.
+AUTHORITATIVE_WASM="${ARTIFACTS_DIR}/${CIRCUIT}.wasm"
+AUTHORITATIVE_ZKEY="${ARTIFACTS_DIR}/${CIRCUIT}_final.zkey"
+AUTHORITATIVE_VKEY="${ARTIFACTS_DIR}/verification_key.json"
+SETUP_STAMP="${ARTIFACTS_DIR}/.setup.stamp"
+VERIFIER_FILE="${CONTRACTS_DIR}/Groth16Verifier.sol"
+
+# Set to 1 by setup_groth16() when the committed setup is reused, so the
+# verifier and verification key are left byte-for-byte untouched.
+SETUP_REUSED="0"
+
+mkdir -p "${BUILD_DIR}" "${ARTIFACTS_DIR}" "${BIN_DIR}" "${CONTRACTS_DIR}"
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -210,22 +221,35 @@ hash_file() {
   ' "$1"
 }
 
+# Copy only when the bytes actually differ, so a no-op rebuild leaves the
+# working tree clean (important now that artifacts/ is git-tracked).
+copy_if_changed() {
+  local src="$1" dst="$2"
+  if [ -f "${dst}" ] && cmp -s "${src}" "${dst}"; then
+    return 0
+  fi
+  cp "${src}" "${dst}"
+}
+
 setup_groth16() {
   local zkey_initial="${BUILD_DIR}/${CIRCUIT}_0000.zkey"
-  local zkey_final="${BUILD_DIR}/${CIRCUIT}_final.zkey"
-  local verifier_file="${CONTRACTS_DIR}/Groth16Verifier.sol"
-  local stamp="${BUILD_DIR}/.setup.stamp"
+  local zkey_build="${BUILD_DIR}/${CIRCUIT}_final.zkey"
   local r1cs_hash expected_stamp
 
   r1cs_hash="$(hash_file "${BUILD_DIR}/${CIRCUIT}.r1cs")"
   expected_stamp="${r1cs_hash} pot=${POT_POWER}"
 
+  # Reuse the committed setup when the circuit (r1cs) is unchanged AND the whole
+  # authoritative triple is present. This is what keeps a fresh clone from
+  # rewriting Groth16Verifier.sol and drifting away from a live deployment.
   if [ "${FORCE_SETUP}" != "1" ] \
-     && [ -f "${stamp}" ] \
-     && [ -f "${zkey_final}" ] \
-     && [ -f "${verifier_file}" ] \
-     && [ "$(cat "${stamp}")" = "${expected_stamp}" ]; then
-    log "groth16: circuit unchanged, reusing existing keys (FORCE_SETUP=1 to regenerate)"
+     && [ -f "${SETUP_STAMP}" ] \
+     && [ -f "${AUTHORITATIVE_ZKEY}" ] \
+     && [ -f "${AUTHORITATIVE_VKEY}" ] \
+     && [ -f "${VERIFIER_FILE}" ] \
+     && [ "$(cat "${SETUP_STAMP}")" = "${expected_stamp}" ]; then
+    log "groth16: authoritative setup matches this circuit — reusing it (verifier untouched)"
+    SETUP_REUSED="1"
     return
   fi
 
@@ -233,22 +257,27 @@ setup_groth16() {
   snarkjs groth16 setup \
     "${BUILD_DIR}/${CIRCUIT}.r1cs" \
     "${BUILD_DIR}/pot${POT_POWER}_final.ptau" \
-    "${zkey_initial}"
+    "${zkey_build}"
 
   log "groth16: phase-2 contribution"
   snarkjs zkey contribute \
     "${zkey_initial}" \
-    "${zkey_final}" \
+    "${zkey_build}" \
     --name="ShadowBazaar Phase 2 contribution (dev)" \
     -e="${ZKEY_ENTROPY}" -v
 
   log "groth16: export verification key"
-  snarkjs zkey export verificationkey "${zkey_final}" "${BUILD_DIR}/verification_key.json"
+  snarkjs zkey export verificationkey "${zkey_build}" "${BUILD_DIR}/verification_key.json"
 
-  log "groth16: export Solidity verifier -> ${CONTRACTS_DIR}/Groth16Verifier.sol"
-  snarkjs zkey export solidityverifier "${zkey_final}" "${verifier_file}"
+  log "groth16: export Solidity verifier -> ${VERIFIER_FILE}"
+  snarkjs zkey export solidityverifier "${zkey_build}" "${VERIFIER_FILE}"
 
-  printf '%s' "${expected_stamp}" > "${stamp}"
+  # Publish the new authoritative triple and re-stamp it.
+  copy_if_changed "${zkey_build}" "${AUTHORITATIVE_ZKEY}"
+  copy_if_changed "${BUILD_DIR}/verification_key.json" "${AUTHORITATIVE_VKEY}"
+  printf '%s' "${expected_stamp}" > "${SETUP_STAMP}"
+
+  SETUP_REUSED="0"
 }
 
 # ---------------------------------------------------------------------------
@@ -257,8 +286,16 @@ setup_groth16() {
 # snarkjs emits `pragma solidity >=0.7.0 <0.9.0;`. The contracts package targets
 # 0.8.24 with viaIR, so rewrite the pragma explicitly (portable, no `sed -i`).
 normalise_verifier() {
-  local file="${CONTRACTS_DIR}/Groth16Verifier.sol"
+  local file="${VERIFIER_FILE}"
   [ -f "${file}" ] || fail "expected generated verifier at ${file}"
+
+  # When the committed setup was reused, the verifier on disk is already the one
+  # that matches the committed zkey — rewriting it (even with identical bytes)
+  # would touch the file and produce spurious diffs.
+  if grep -q 'pragma solidity \^0.8.24;' "${file}"; then
+    log "verifier: already normalised to ^0.8.24, left untouched"
+    return
+  fi
 
   local tmp
   tmp="$(mktemp)"
@@ -273,18 +310,16 @@ normalise_verifier() {
 # 6. Publish artifacts
 # ---------------------------------------------------------------------------
 publish_artifacts() {
-  cp "${BUILD_DIR}/${CIRCUIT}_js/${CIRCUIT}.wasm" "${ARTIFACTS_DIR}/${CIRCUIT}.wasm"
-  cp "${BUILD_DIR}/${CIRCUIT}_final.zkey" "${ARTIFACTS_DIR}/${CIRCUIT}_final.zkey"
-  cp "${BUILD_DIR}/verification_key.json" "${ARTIFACTS_DIR}/verification_key.json"
+  # The witness generator is a pure function of the circuit, so it is refreshed
+  # on every build. zkey / verification_key.json are only written when a new
+  # setup ran (handled inside setup_groth16), which is what protects the
+  # committed triple from being overwritten on a fresh clone.
+  copy_if_changed "${BUILD_DIR}/${CIRCUIT}_js/${CIRCUIT}.wasm" "${AUTHORITATIVE_WASM}"
 
-  # The frontend loads these from /zk/ in a Web Worker.
-  cp "${ARTIFACTS_DIR}/${CIRCUIT}.wasm" "${FRONTEND_ZK_DIR}/${CIRCUIT}.wasm"
-  cp "${ARTIFACTS_DIR}/${CIRCUIT}_final.zkey" "${FRONTEND_ZK_DIR}/${CIRCUIT}_final.zkey"
-
-  log "artifacts published"
+  log "authoritative artifacts"
   ls -lh "${ARTIFACTS_DIR}" | sed 's/^/    /'
-  printf '    -> %s\n' "${CONTRACTS_DIR}/Groth16Verifier.sol"
-  printf '    -> %s\n' "${FRONTEND_ZK_DIR}/"
+  printf '    -> %s\n' "${VERIFIER_FILE}"
+  printf '    frontend copies are produced by: pnpm --filter @shadow-bazaar/circuits sync-frontend\n'
 }
 
 # ---------------------------------------------------------------------------

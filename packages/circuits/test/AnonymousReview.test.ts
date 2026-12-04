@@ -5,6 +5,7 @@ import * as snarkjs from 'snarkjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   PoseidonMerkleTree,
+  SNARK_SCALAR_FIELD,
   buildReviewWitnessAsync,
   computeCommitment,
   computeNullifierHash,
@@ -179,6 +180,69 @@ describe('honest path', () => {
   });
 });
 
+describe('right-subtree path (pathIndex = 1)', () => {
+  // The main fixture inserts its commitment first (leaf index 0), so all 16
+  // path indices are 0 and MerkleTreeChecker's "right child" branch would never
+  // be exercised by an honest proof. Inserting five noise leaves first puts the
+  // target at index 5 = 0b101, whose path contains both 0 and 1 bits.
+  let mixedRoot: bigint;
+  let mixedWitness: ReviewWitness;
+  let mixedIndices: number[];
+
+  beforeAll(async () => {
+    const tree = await PoseidonMerkleTree.create(16);
+    for (let i = 0; i < 5; i += 1) {
+      tree.insert(await computeCommitment(BigInt(1_000 + i), BigInt(2_000 + i), PRODUCT_ID));
+    }
+
+    const commitment = await computeCommitment(SECRET, NULLIFIER, PRODUCT_ID);
+    const leafIndex = tree.insert(commitment);
+    expect(leafIndex).toBe(5);
+
+    const merkleProof = tree.getProof(leafIndex);
+    mixedRoot = tree.getRoot();
+    mixedIndices = merkleProof.pathIndices;
+
+    mixedWitness = await buildReviewWitnessAsync({
+      root: mixedRoot,
+      productId: PRODUCT_ID,
+      rating: RATING,
+      reviewCidHash: computeReviewCidHash(REVIEW_CID),
+      secret: SECRET,
+      nullifier: NULLIFIER,
+      pathElements: merkleProof.pathElements,
+      pathIndices: merkleProof.pathIndices,
+    });
+  }, 120_000);
+
+  it('builds a path containing both left and right siblings', () => {
+    expect(mixedIndices.slice(0, 3)).toEqual([1, 0, 1]); // 5 = 0b101
+    expect(mixedIndices).toContain(1);
+    expect(mixedIndices).toContain(0);
+  });
+
+  it('proves and verifies an honest proof on the right-subtree branch', async () => {
+    const proof = await generateReviewProof(mixedWitness, {
+      wasmPath: WASM_PATH,
+      zkeyPath: ZKEY_PATH,
+    });
+
+    await expect(
+      verifyReviewProof(fixture.vkey, proof.publicSignals, proof.proof),
+    ).resolves.toBe(true);
+    expect(BigInt(proof.publicSignals[IDX_ROOT])).toBe(mixedRoot);
+  }, 300_000);
+
+  it('rejects a flipped right-branch index on that path', async () => {
+    const flipped = [...mixedIndices];
+    flipped[0] = 0; // the first sibling is on the right, so this bit must be 1
+
+    await expect(
+      proveRaw({ ...toCircuitInput(mixedWitness), pathIndices: flipped.map(String) }),
+    ).rejects.toThrow();
+  });
+});
+
 describe('rating range constraints (enforced inside the circuit)', () => {
   const baseInput = () => toCircuitInput(fixture.witness);
 
@@ -191,9 +255,17 @@ describe('rating range constraints (enforced inside the circuit)', () => {
   });
 
   it('rejects an out-of-band rating that would overflow the 8-bit comparator', async () => {
-    // GreaterEqThan(8)/LessEqThan(8) decompose both operands into 8 bits, so a
-    // value above 2^8 - 1 cannot sneak through as a small number.
+    // GreaterEqThan(8)/LessEqThan(8) decompose a 9-bit *difference*, so a value
+    // above 2^8 - 1 cannot sneak through as a small number.
     await expect(proveRaw({ ...baseInput(), rating: '256' })).rejects.toThrow();
+  });
+
+  it('rejects rating = p - 1 (field wrap-around attempt)', async () => {
+    // The near-p branch of LessEqThan(8) accepts p-250..p-1, but the gte check
+    // reduces its difference to 257 (msb = 1) and rejects it. This is the case
+    // that a naive `Num2Bits(8)` range check would have let through.
+    const pMinusOne = (SNARK_SCALAR_FIELD - 1n).toString();
+    await expect(proveRaw({ ...baseInput(), rating: pMinusOne })).rejects.toThrow();
   });
 
   it('accepts every rating in 1..5', async () => {

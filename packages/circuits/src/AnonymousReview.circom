@@ -50,11 +50,30 @@ template AnonymousReview(levels) {
      * ---------------------------------------------------------------------
      * 1. Range check: 1 <= rating <= 5
      * ---------------------------------------------------------------------
-     * GreaterEqThan(8) / LessEqThan(8) internally instantiate Num2Bits(8),
-     * which CONSTRAINS both operands to be < 2^8. That is what makes the range
-     * proof sound: a prover cannot pass `rating = p - 1` and have it wrap
-     * around, because the comparator would first fail to decompose it into 8
-     * bits. The two comparisons then pin the value to exactly {1,2,3,4,5}.
+     * circomlib's comparators are NOT per-operand bit-width checks. Both build
+     * on LessThan(n), which runs Num2Bits(n+1) over a single DIFFERENCE:
+     *
+     *     LessThan(n)       : Num2Bits(n+1) on ( in[0] + 2^n - in[1] )
+     *                         out = 1 - msb
+     *     GreaterEqThan(n)  : LessThan(n) with in[0] = in[1], in[1] = in[0] + 1
+     *     LessEqThan(n)     : LessThan(n) with in[1] = in[1] + 1
+     *
+     * Substituting n = 8 for this circuit gives:
+     *
+     *     gteOne  -> Num2Bits(9) on (256 - rating),  out = 1 - msb
+     *                => accepts 1 <= rating <= 256
+     *     lteFive -> Num2Bits(9) on (rating + 250),  out = 1 - msb
+     *                => accepts rating <= 5, or rating >= p - 250
+     *
+     * The two accepted sets are [1, 256] and ([0, 5] U [p-250, p-1]); their
+     * intersection is exactly {1, 2, 3, 4, 5}. The near-p branch does NOT
+     * survive the conjunction: for `rating = p - 1` the gte difference reduces
+     * to 257, whose 9th bit is 1, so `out` becomes 0 and the constraint fails.
+     * The test suite asserts this explicitly.
+     *
+     * This is also why the check cannot be simplified to a bare Num2Bits(8) on
+     * `rating`: it is the 9-bit decomposition of a *difference* that makes the
+     * comparison sound across the whole scalar field, including values near p.
      */
     component gteOne = GreaterEqThan(8);
     gteOne.in[0] <== rating;
