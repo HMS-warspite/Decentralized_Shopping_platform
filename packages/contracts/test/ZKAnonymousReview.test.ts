@@ -276,8 +276,12 @@ describe('ZKAnonymousReview — real Groth16 proof on-chain', () => {
       ).to.be.revertedWithCustomError(ctx.core, 'ReviewCidHashMismatch');
     });
 
-    it('rejects a simultaneously tampered body and hash (TC-ZK-04②)', async () => {
-      const tamperedHash = BigInt(fresh.proof.publicSignals[4]) + 1n;
+    it('rejects a self-consistent but unproven body+hash pair (TC-ZK-04②)', async () => {
+      // The attacker swaps in a DIFFERENT review body and recomputes its hash,
+      // so the cheap CID check passes. Only the Groth16 proof can catch this.
+      const tamperedBody = 'QmRelayerSwappedTheWholeReview';
+      const tamperedHash = computeReviewCidHash(tamperedBody);
+
       await expect(
         ctx.core
           .connect(ctx.relayer)
@@ -290,9 +294,9 @@ describe('ZKAnonymousReview — real Groth16 proof on-chain', () => {
             1n,
             1n,
             tamperedHash,
-            REVIEW_CID,
+            tamperedBody,
           ),
-      ).to.be.revertedWithCustomError(ctx.core, 'ReviewCidHashMismatch');
+      ).to.be.revertedWithCustomError(ctx.core, 'InvalidZKProof');
     });
 
     it('rejects a tampered productId (TC-ZK-05)', async () => {

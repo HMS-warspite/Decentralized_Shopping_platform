@@ -133,6 +133,22 @@ describe('DynamicCollateral — ln(1+R) curve and reputation engine', () => {
       expect(await engine.collateralBps(s)).to.equal(10_000);
     });
 
+    it('TC-DC-06: slashing R=150 rebounds the ratio to 100%', async () => {
+      const [, , , , , veteran] = await ethers.getSigners();
+      // 10 x 5 stars => R = 150 => rate(150) ~= 24.7%.
+      for (let i = 0; i < 10; i++) await engine.applyRating(veteran.address, 5);
+      expect(await engine.reputationScore(veteran.address)).to.equal(150n);
+
+      const bps = Number(await engine.collateralBps(veteran.address));
+      expect(Math.abs(bps - 2474)).to.be.lessThanOrEqual(5);
+
+      await (await engine.slashSeller(veteran.address)).wait();
+      expect(await engine.reputationScore(veteran.address)).to.equal(0n);
+      expect(await engine.slashedCount(veteran.address)).to.equal(1n);
+      // Instantly back to 100% collateral for the next order.
+      expect(await engine.collateralBps(veteran.address)).to.equal(10_000);
+    });
+
     it('lowers the collateral requirement as reputation grows', async () => {
       const [, , fresh] = await ethers.getSigners();
       expect(await engine.collateralBps(fresh.address)).to.equal(10_000);
