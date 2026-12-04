@@ -21,6 +21,16 @@ export interface DecodedRevert {
   args: readonly unknown[];
   /** Human-readable one-liner for logs. */
   message: string;
+  /**
+   * True only when the payload really was a decoded Solidity revert.
+   *
+   * This drives the HTTP status: a contract revert means "your request is
+   * invalid" (400, the caller's fault), while a missing payload means the node
+   * went away, the RPC timed out, or the relayer wallet ran out of gas —
+   * infrastructure failures (503) the caller may simply retry. Collapsing both
+   * into 400 would make clients throw away perfectly valid proofs.
+   */
+  isContractRevert: boolean;
 }
 
 const PANIC_SELECTOR = '0x4e487b71';
@@ -76,6 +86,7 @@ export function decodeRevertData(
           name: parsed.name,
           args: parsed.args,
           message: `${parsed.name}(${parsed.args.map((arg) => String(arg)).join(', ')})`,
+          isContractRevert: true,
         };
       }
     } catch {
@@ -87,13 +98,23 @@ export function decodeRevertData(
   if (data.startsWith(ERROR_STRING_SELECTOR)) {
     try {
       const [reason] = new Interface(['error Error(string)']).parseError(data)!.args;
-      return { name: 'Error', args: [reason], message: String(reason) };
+      return { name: 'Error', args: [reason], message: String(reason), isContractRevert: true };
     } catch {
-      return { name: 'Error', args: [], message: 'reverted with a reason string' };
+      return {
+        name: 'Error',
+        args: [],
+        message: 'reverted with a reason string',
+        isContractRevert: true,
+      };
     }
   }
   if (data.startsWith(PANIC_SELECTOR)) {
-    return { name: 'Panic', args: [], message: 'Solidity panic (arithmetic or assertion failure)' };
+    return {
+      name: 'Panic',
+      args: [],
+      message: 'Solidity panic (arithmetic or assertion failure)',
+      isContractRevert: true,
+    };
   }
 
   return undefined;
@@ -115,9 +136,24 @@ export function decodeContractError(
   if (data) {
     const decoded = decodeRevertData(data, interfaces);
     if (decoded) return decoded;
-    return { name: fallback, args: [], message: `unrecognised revert data ${data.slice(0, 10)}…` };
+    // Revert data we cannot attribute to either ABI: treat it as an
+    // infrastructure failure rather than blaming the caller.
+    return {
+      name: fallback,
+      args: [],
+      message: `unrecognised revert data ${data.slice(0, 10)}…`,
+      isContractRevert: false,
+    };
   }
 
   const message = error instanceof Error ? error.message : String(error);
-  return { name: fallback, args: [], message };
+  return { name: fallback, args: [], message, isContractRevert: false };
+}
+
+/** True when the error is ethers' "relayer cannot pay for gas" signal. */
+export function isInsufficientFunds(error: unknown): boolean {
+  const record = error as { code?: string; shortMessage?: string; message?: string } | null;
+  if (!record) return false;
+  if (record.code === 'INSUFFICIENT_FUNDS') return true;
+  return /insufficient funds/i.test(record.shortMessage ?? record.message ?? '');
 }

@@ -12,12 +12,15 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   Contract,
+  Interface,
   JsonRpcProvider,
   Wallet,
   formatEther,
@@ -70,6 +73,14 @@ const RELAYER_FEE = 1_000n; // 1000 wei, above the configured minimum
 const WASM_PATH = path.join(CIRCUITS_ARTIFACTS_DIR, 'AnonymousReview.wasm');
 const ZKEY_PATH = path.join(CIRCUITS_ARTIFACTS_DIR, 'AnonymousReview_final.zkey');
 const EPHEMERAL_KEY = `0x02${'4'.repeat(64)}`;
+/**
+ * Test blobs go to the OS temp directory, not into `packages/contracts` — a
+ * stray `.relayer-ipfs-test/` in the repo would be an untracked artifact that
+ * every `git status` has to explain away.
+ */
+const IPFS_DEV_DIR = path.join(os.tmpdir(), `shadowbazaar-relayer-ipfs-${process.pid}`);
+/** Scratch directory for the direct `IpfsDevStore` unit cases. */
+const UNIT_STORE_DIR = path.join(os.tmpdir(), `shadowbazaar-relayer-ipfs-unit-${process.pid}`);
 
 /** Random BN254 field element (commitments must stay inside the scalar field). */
 function randomFieldElement(): bigint {
@@ -327,7 +338,7 @@ beforeAll(async () => {
       RATE_LIMIT_ENABLED: 'false',
       // Larger than the store cap so the store's own 5 MB check is what fires.
       JSON_BODY_LIMIT: '16mb',
-      IPFS_DEV_DIR: path.join(CONTRACTS_DIR, '.relayer-ipfs-test'),
+      IPFS_DEV_DIR,
     },
     CONTRACTS_DIR,
   );
@@ -348,6 +359,10 @@ afterAll(async () => {
 
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   if (node) await node.stop();
+
+  // Remove every blob this run wrote, so repeated runs do not accumulate files.
+  await rm(IPFS_DEV_DIR, { recursive: true, force: true });
+  await rm(UNIT_STORE_DIR, { recursive: true, force: true });
 }, 60_000);
 
 // ---------------------------------------------------------------------------
@@ -514,6 +529,43 @@ describe('POST /api/relay/zk-review', () => {
     // Different nonces prove the queue serialised them instead of racing.
     expect(txA!.nonce).not.toBe(txB!.nonce);
     expect(Math.abs(txA!.nonce - txB!.nonce)).toBe(1);
+  }, 180_000);
+
+  it('lets exactly one of two IDENTICAL concurrent reviews through', async () => {
+    // Same proof, same nullifier, fired at the same instant. The pre-flight that
+    // runs before queueing cannot tell them apart (neither has been mined yet),
+    // so this only works because the queue re-runs `staticCall` right before
+    // broadcast. Without that second check both would be broadcast and the loser
+    // would burn gas on a guaranteed revert.
+    const fixture = await buildReviewFixture(5);
+    const relayerBefore = await provider.getBalance(relayer.address);
+
+    const [first, second] = await Promise.all([
+      call('POST', '/api/relay/zk-review', fixture.body),
+      call('POST', '/api/relay/zk-review', fixture.body),
+    ]);
+
+    const statuses = [first.status, second.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 400]);
+
+    const accepted = first.status === 200 ? first : second;
+    const rejected = first.status === 200 ? second : first;
+
+    expect(accepted.body.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(rejected.body.error).toBe('NullifierAlreadyUsed');
+
+    // Exactly one transaction reached the chain for this nullifier.
+    const receipt = await provider.getTransactionReceipt(accepted.body.txHash);
+    expect(receipt).not.toBeNull();
+    expect(receipt!.from).toBe(relayer.address);
+
+    const nullifierKey = `0x${fixture.nullifierHash.toString(16).padStart(64, '0')}`;
+    expect(await core.usedNullifiers(nullifierKey)).toBe(true);
+
+    // One gas payment, not two: the rejected duplicate cost nothing.
+    const spent = relayerBefore - (await provider.getBalance(relayer.address));
+    const gasCost = receipt!.gasUsed * receipt!.gasPrice;
+    expect(spent).toBe(gasCost);
   }, 180_000);
 });
 
@@ -817,6 +869,20 @@ describe('/api/ipfs-dev', () => {
     expect(body.error).toBe('NotFound');
   });
 
+  it('serves stored blobs with anti-XSS headers', async () => {
+    // The payload is user supplied and a browser can be pointed straight at this
+    // URL, so a JSON body containing `<script>` must never be sniffed as HTML.
+    const stored = await call('POST', '/api/ipfs-dev', {
+      content: { evil: '<script>alert(1)</script>' },
+    });
+
+    const response = await fetch(`${baseUrl}/api/ipfs-dev/${stored.body.cid}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get('content-type')).toContain('application/json');
+  });
+
   it('rejects a malformed CID instead of touching the filesystem', async () => {
     const { status, body } = await call('GET', '/api/ipfs-dev/..%2F..%2Fetc%2Fpasswd');
     expect(status).toBe(400);
@@ -876,6 +942,16 @@ describe('supporting services', () => {
     expect(stableStringify({ a: [{ z: 1, y: 2 }] })).toBe('{"a":[{"y":2,"z":1}]}');
   });
 
+  it('allows the same object to appear twice (a DAG, not a cycle)', () => {
+    const shared = { x: 1 };
+    expect(stableStringify({ a: shared, b: shared })).toBe('{"a":{"x":1},"b":{"x":1}}');
+    // ... and the same object at two nesting depths.
+    const leaf = { n: 2 };
+    expect(stableStringify({ top: leaf, deep: { inner: leaf } })).toBe(
+      '{"deep":{"inner":{"n":2}},"top":{"n":2}}',
+    );
+  });
+
   it('refuses to canonicalise a circular structure', () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
@@ -883,8 +959,83 @@ describe('supporting services', () => {
   });
 
   it('keeps the store bounded by its configured byte cap', async () => {
-    const store = new IpfsDevStore({ dir: path.join(CONTRACTS_DIR, '.relayer-ipfs-unit'), maxBytes: 16 });
+    const store = new IpfsDevStore({ dir: UNIT_STORE_DIR, maxBytes: 16 });
     await expect(store.putBytes(new Uint8Array(17))).rejects.toThrow(/exceeds/);
     await expect(store.putBytes(new Uint8Array(16))).resolves.toMatchObject({ size: 16 });
+  });
+
+  it('treats a blob deleted behind the index as a miss, not an error', async () => {
+    const store = new IpfsDevStore({ dir: UNIT_STORE_DIR, maxBytes: 64 });
+    const entry = await store.putBytes(Uint8Array.from([1, 2, 3]));
+    expect(await store.get(entry.cid)).toBeDefined();
+
+    // Simulate an external cleanup (tmp reaper, manual rm) while the in-memory
+    // index still believes the blob exists.
+    await rm(path.join(UNIT_STORE_DIR, `${entry.cid}.bin`), { force: true });
+    await expect(store.get(entry.cid)).resolves.toBeUndefined();
+
+    // The stale index entry must be gone too, so a later PUT can recreate it.
+    expect(await store.get(entry.cid)).toBeUndefined();
+    await expect(store.putBytes(Uint8Array.from([1, 2, 3]))).resolves.toMatchObject({
+      cid: entry.cid,
+    });
+  });
+
+  it('separates contract reverts (400) from infrastructure failures (503)', async () => {    const { decodeContractError } = await import('../src/errors');
+    const coreInterface = new Interface(
+      loadArtifact('contracts/ShadowBazaarCore.sol', 'ShadowBazaarCore').abi,
+    );
+
+    const revert = decodeContractError(
+      { data: coreInterface.encodeErrorResult('InvalidZKProof', []) },
+      [coreInterface],
+    );
+    expect(revert.name).toBe('InvalidZKProof');
+    expect(revert.isContractRevert).toBe(true);
+
+    const rpcDown = decodeContractError(
+      new Error('connect ECONNREFUSED 127.0.0.1:8545'),
+      [coreInterface],
+    );
+    expect(rpcDown.isContractRevert).toBe(false);
+
+    const unknownSelector = decodeContractError({ data: '0xdeadbeef' }, [coreInterface]);
+    expect(unknownSelector.isContractRevert).toBe(false);
+  });
+
+  it('loads the workspace-root .env, then the package .env, without shadowing real env', async () => {
+    const { loadDotEnv } = await import('../src/env');
+
+    const root = path.join(os.tmpdir(), `shadowbazaar-env-${process.pid}`);
+    const packageSrc = path.join(root, 'packages/relayer/src');
+    await mkdir(packageSrc, { recursive: true });
+    await writeFile(path.join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(path.join(root, '.env'), 'SB_ROOT_ONLY=root\nSB_SHARED=root\n');
+    await writeFile(
+      path.join(root, 'packages/relayer/.env'),
+      'SB_PKG_ONLY=pkg\nSB_SHARED=pkg\nSB_REAL=from-file\n',
+    );
+
+    // A variable the operator exported for real must win over both files.
+    process.env.SB_REAL = 'from-process';
+
+    try {
+      const loaded = loadDotEnv(packageSrc);
+
+      expect(loaded.root).toBe(path.join(root, '.env'));
+      expect(loaded.package).toBe(path.join(root, 'packages/relayer/.env'));
+      expect(process.env.SB_ROOT_ONLY).toBe('root');
+      expect(process.env.SB_PKG_ONLY).toBe('pkg');
+      // Package-level beats root-level for the same key.
+      expect(process.env.SB_SHARED).toBe('pkg');
+      // Real environment beats both.
+      expect(process.env.SB_REAL).toBe('from-process');
+    } finally {
+      delete process.env.SB_ROOT_ONLY;
+      delete process.env.SB_PKG_ONLY;
+      delete process.env.SB_SHARED;
+      delete process.env.SB_REAL;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

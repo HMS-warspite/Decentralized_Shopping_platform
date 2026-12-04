@@ -11,14 +11,18 @@
  * (AGENTS.md §2.3), so a tampered rating or a replayed signature costs zero gas.
  */
 
-import 'dotenv/config';
-
 import { createApp, createRelayerContext } from './app';
 import { RelayerConfigError, loadConfig } from './config';
+import { loadDotEnv } from './env';
 
 export const RELAYER_VERSION = '0.1.0';
 
 async function main(): Promise<void> {
+  // Must run before `loadConfig()` reads `process.env`. Loads the monorepo-root
+  // `.env` first, then the package-level one, without ever shadowing variables
+  // that the operator exported for real.
+  const envFiles = loadDotEnv();
+
   const config = loadConfig();
   const ctx = await createRelayerContext(config);
   const app = createApp(ctx);
@@ -35,6 +39,7 @@ async function main(): Promise<void> {
         `  vault       ${config.vaultAddress}`,
         `  minFee      ${config.minRelayerFee} wei`,
         `  rateLimit   ${config.rateLimit.enabled ? `${config.rateLimit.max}/${config.rateLimit.windowMs}ms` : 'disabled'}`,
+        `  env         ${[envFiles.root, envFiles.package].filter(Boolean).join(' + ') || '(process env only)'}`,
       ].join('\n'),
     );
   });

@@ -66,14 +66,21 @@ export function stableStringify(value: unknown): string {
     }
     seen.add(input as object);
 
-    if (Array.isArray(input)) return input.map(walk);
+    try {
+      if (Array.isArray(input)) return input.map(walk);
 
-    const source = input as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(source).sort()) {
-      sorted[key] = walk(source[key]);
+      const source = input as Record<string, unknown>;
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(source).sort()) {
+        sorted[key] = walk(source[key]);
+      }
+      return sorted;
+    } finally {
+      // Leave the node before returning. Without this, the same object reused in
+      // two sibling positions (`{a: shared, b: shared}`) would be reported as a
+      // cycle even though the structure is a perfectly serialisable DAG.
+      seen.delete(input as object);
     }
-    return sorted;
   };
 
   return JSON.stringify(walk(value));
@@ -153,7 +160,14 @@ export class IpfsDevStore {
 
     const cached = this.index.get(cid);
     if (cached) {
-      return { entry: cached, bytes: new Uint8Array(await readFile(this.blobPath(cid))) };
+      try {
+        return { entry: cached, bytes: new Uint8Array(await readFile(this.blobPath(cid))) };
+      } catch {
+        // The index is a cache, the disk is the source of truth. A blob removed
+        // behind our back (tmp cleanup, manual delete) must surface as a 404,
+        // not a 500, so drop the stale entry and fall through to the disk probe.
+        this.index.delete(cid);
+      }
     }
 
     // Cold start: rebuild the index entry from disk.

@@ -27,7 +27,7 @@ import {
 } from '@shadow-bazaar/shared-crypto';
 
 import type { RelayerConfig } from './config';
-import { decodeContractError } from './errors';
+import { decodeContractError, isInsufficientFunds } from './errors';
 import {
   ipfsDevRequestSchema,
   stealthWithdrawRequestSchema,
@@ -119,6 +119,39 @@ function zodMessage(error: { issues: { path: (string | number)[]; message: strin
   return error.issues
     .map((issue) => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
     .join('; ');
+}
+
+/**
+ * Translate a thrown relay failure into an HTTP response.
+ *
+ * Contract reverts are the caller's problem (400). Everything else — node down,
+ * RPC timeout, relayer out of gas — is ours (503), and the caller should retry
+ * rather than discard a valid proof. The server-side log keeps the raw error so
+ * an operator can tell "the node died" from "the wallet is empty".
+ */
+function respondRelayFailure(
+  res: Response,
+  error: unknown,
+  interfaces: readonly Interface[],
+  route: string,
+): void {
+  const decoded = decodeContractError(error, interfaces);
+
+  if (decoded.isContractRevert) {
+    res.status(400).json({ error: decoded.name, message: decoded.message });
+    return;
+  }
+
+  const reason = isInsufficientFunds(error)
+    ? 'relayer wallet cannot pay for gas'
+    : 'relay infrastructure unavailable';
+  // eslint-disable-next-line no-console -- operators need the raw failure.
+  console.error(`[relayer] ${route} failed (${decoded.name}): ${decoded.message}`);
+
+  res.status(503).json({
+    error: isInsufficientFunds(error) ? 'RelayerOutOfFunds' : 'RelayUnavailable',
+    message: `${reason}; the request was not broadcast, retry later`,
+  });
 }
 
 /**
@@ -216,8 +249,7 @@ export function createApp(ctx: RelayerContext): Express {
     try {
       await preflight();
     } catch (error) {
-      const decoded = decodeContractError(error, ctx.interfaces);
-      res.status(400).json({ error: decoded.name, message: decoded.message });
+      respondRelayFailure(res, error, ctx.interfaces, 'zk-review preflight');
       return;
     }
 
@@ -235,8 +267,7 @@ export function createApp(ctx: RelayerContext): Express {
         gasUsed: submitted.gasUsed,
       });
     } catch (error) {
-      const decoded = decodeContractError(error, ctx.interfaces);
-      res.status(400).json({ error: decoded.name, message: decoded.message });
+      respondRelayFailure(res, error, ctx.interfaces, 'zk-review submit');
     }
   });
 
@@ -296,8 +327,7 @@ export function createApp(ctx: RelayerContext): Express {
     try {
       await preflight();
     } catch (error) {
-      const decoded = decodeContractError(error, ctx.interfaces);
-      res.status(400).json({ error: decoded.name, message: decoded.message });
+      respondRelayFailure(res, error, ctx.interfaces, 'stealth-withdraw preflight');
       return;
     }
 
@@ -315,8 +345,7 @@ export function createApp(ctx: RelayerContext): Express {
         gasUsed: submitted.gasUsed,
       });
     } catch (error) {
-      const decoded = decodeContractError(error, ctx.interfaces);
-      res.status(400).json({ error: decoded.name, message: decoded.message });
+      respondRelayFailure(res, error, ctx.interfaces, 'stealth-withdraw submit');
     }
   });
 
@@ -367,6 +396,13 @@ export function createApp(ctx: RelayerContext): Express {
       // Content addressing means the body can never change for a given CID.
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       res.setHeader('X-Ipfs-Dev-Cid', found.entry.cid);
+      // Stored XSS hardening: a "JSON" blob can still be sniffed as HTML when a
+      // browser is pointed straight at this URL, and the payload is user
+      // supplied. `nosniff` forbids content-type guessing; the CSP makes the
+      // response inert even if it is treated as a document (no scripts, no
+      // same-origin access, sandboxed).
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.end(Buffer.from(found.bytes));
     } catch (error) {
       next(error);

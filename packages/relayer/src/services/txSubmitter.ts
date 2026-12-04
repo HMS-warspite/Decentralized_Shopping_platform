@@ -77,12 +77,25 @@ export class TxSubmitter {
     return run;
   }
 
-  /** Nonce for the next broadcast, adopting the chain value when it is ahead. */
+  /**
+   * Nonce for the next broadcast.
+   *
+   * The chain is authoritative in both directions: if it reports a HIGHER value
+   * someone else (or a previous process) used nonces we have not seen; if it
+   * reports a LOWER value the chain was restarted (a `hardhat node` restart
+   * resets every account to nonce 0) or our pending transactions were dropped.
+   * Adopting the chain value in both directions is what keeps a long-running
+   * relayer usable across a dev-chain restart.
+   */
   private async resolveNonce(): Promise<number> {
     const address = await this.signer.getAddress();
     const chainNonce = await this.provider.getTransactionCount(address, 'pending');
 
-    if (this.nextNonce === undefined || chainNonce > this.nextNonce) {
+    // Adopt the chain value on any disagreement. A LOWER value than we remember
+    // means the chain state we were tracking is gone (a `hardhat node` restart
+    // resets every account to nonce 0) or our transaction was dropped; keeping
+    // the stale counter would make every future broadcast fail forever.
+    if (this.nextNonce === undefined || chainNonce !== this.nextNonce) {
       this.nextNonce = chainNonce;
     }
     return this.nextNonce;
@@ -102,13 +115,30 @@ export class TxSubmitter {
       return await this.enqueue(async () => {
         const nonce = await this.resolveNonce();
 
-        // If `build` throws, nothing was broadcast and the nonce is still free;
-        // only advance the counter once the transaction exists.
-        const response = await build(nonce);
+        let response: ContractTransactionResponse;
+        try {
+          response = await build(nonce);
+        } catch (error) {
+          // Unknown whether the node saw it before failing (e.g. a timeout after
+          // the payload was accepted). Drop the cached counter so the next job
+          // re-reads the chain instead of reusing a possibly burned nonce.
+          this.nextNonce = undefined;
+          throw error;
+        }
         this.nextNonce = nonce + 1;
 
-        const receipt = await response.wait(this.confirmations, RECEIPT_TIMEOUT_MS);
+        let receipt: Awaited<ReturnType<ContractTransactionResponse['wait']>>;
+        try {
+          receipt = await response.wait(this.confirmations, RECEIPT_TIMEOUT_MS);
+        } catch (error) {
+          // Reverted, replaced, dropped or timed out: the nonce is either burned
+          // or the chain moved on without us. Resync rather than guess.
+          this.nextNonce = undefined;
+          throw error;
+        }
+
         if (!receipt) {
+          this.nextNonce = undefined;
           throw new Error(`transaction ${response.hash} was not mined within ${RECEIPT_TIMEOUT_MS}ms`);
         }
 
