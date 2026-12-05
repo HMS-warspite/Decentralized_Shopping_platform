@@ -19,6 +19,9 @@
     "contracts:test": "pnpm --filter @shadow-bazaar/contracts test",
     "relayer:dev": "pnpm --filter @shadow-bazaar/relayer dev",
     "frontend:dev": "pnpm --filter @shadow-bazaar/frontend dev",
-    "clean": "pnpm -r exec rm -rf dist node_modules/.cache"
+    "clean": "pnpm -r exec rm -rf dist node_modules/.cache",
+    "dev:local": "node scripts/dev-local.mjs",
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "test:e2e": "pnpm --filter @shadow-bazaar/shared-crypto build && node scripts/e2e-fullstack.mjs"
   }
 }

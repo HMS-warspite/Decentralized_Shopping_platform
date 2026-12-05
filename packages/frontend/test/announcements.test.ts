@@ -27,6 +27,15 @@ describe('parseViewTag', () => {
     expect(parseViewTag('1f')).toBe(0x1f);
   });
 
+  it('rejects a non-hex prefix instead of prefix-parsing it', () => {
+    // `Number.parseInt('1z', 16) === 1` — a permissive parse would invent a tag.
+    expect(parseViewTag('0x1z')).toBe(-1);
+    expect(parseViewTag('0xzz')).toBe(-1);
+    expect(parseViewTag('0xg1')).toBe(-1);
+    // A valid pair followed by junk is still fine: only the first byte matters.
+    expect(parseViewTag('0x1fzz')).toBe(0x1f);
+  });
+
   it('returns -1 for empty, missing or unparsable input', () => {
     // `BigInt('0x')` is the crash this replaces.
     expect(parseViewTag('0x')).toBe(-1);

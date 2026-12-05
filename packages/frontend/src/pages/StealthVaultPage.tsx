@@ -174,15 +174,22 @@ export function StealthVaultPage() {
         return;
       }
 
-      // `Number(fee) * 1e18` silently rounds (0.1 + 0.2 style errors land in the
-      // wei), so parse the decimal string exactly.
-      const fee = (() => {
-        try {
-          return parseEther(feeEth || '0');
-        } catch {
-          return 0n;
-        }
-      })();
+      // Parse the decimal string exactly — `Number(fee) * 1e18` rounds, and a
+      // silent fallback to 0 would quietly under-charge the relayer instead of
+      // telling the user their input was wrong.
+      let fee: bigint;
+      try {
+        const raw = (feeEth || '0').trim();
+        if (!/^\d+(\.\d+)?$/.test(raw)) throw new Error('digits and at most one decimal point');
+        fee = parseEther(raw);
+      } catch (cause) {
+        setError(`invalid relayer fee: ${cause instanceof Error ? cause.message : 'unparsable'}`);
+        return;
+      }
+      if (fee < 0n) {
+        setError('relayer fee cannot be negative');
+        return;
+      }
 
       setBusy(item.stealthAddress);
       setError(undefined);

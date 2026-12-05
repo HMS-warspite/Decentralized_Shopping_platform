@@ -15,6 +15,10 @@ export function parseViewTag(metadata: string | undefined | null): number {
 
   const hex = metadata.startsWith('0x') ? metadata.slice(2) : metadata;
   if (hex.length < 2) return -1;
+  // `Number.parseInt('1z', 16)` returns 1 — a permissive prefix parse would turn
+  // garbage into a plausible view tag and waste EC operations. Require two real
+  // hex digits before converting.
+  if (!/^[0-9a-fA-F]{2}/.test(hex)) return -1;
 
   const tag = Number.parseInt(hex.slice(0, 2), 16);
   return Number.isNaN(tag) ? -1 : tag;

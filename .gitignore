@@ -48,6 +48,11 @@ packages/frontend/dist/
 # Phase report markdown files (local working notes, deliberately not published).
 reports/
 
+# Local audit snapshots / diffs (kept on disk, never part of the deliverable).
+phase*-audit.txt
+phase*-diff.txt
+phase*-fixes-diff.txt
+
 # Relayer dev-only blob store (content-addressed stand-in for IPFS).
 packages/relayer/.relayer-ipfs/
 packages/relayer/.relayer-ipfs-*/

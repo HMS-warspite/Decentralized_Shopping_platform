@@ -197,7 +197,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
 
   const { product, metadata } = useProduct(order.productId);
   const identity = useIdentityKeys();
-  const listingKey = useListingKeys((state) => state.byProduct[listingKeyId(order.productId)]);
+  const cachedListingKey = useListingKeys((state) => state.byProduct[listingKeyId(order.productId)]);
 
   const [busy, setBusy] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -224,6 +224,15 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
       if (first?.args?.key) setAnnouncedKey(first.args.key);
     },
   });
+
+  // A local redeploy reuses CORE_ADDRESS and productId=1, so a key cached before
+  // the reset would be offered for a completely different listing and
+  // `revealDigitalKey` would revert with InvalidDigitalKey. Trust the cache only
+  // when its hash still matches the on-chain commitment.
+  const listingKey =
+    cachedListingKey && product && cachedListingKey.keyHash.toLowerCase() === product.digital.keyHash.toLowerCase()
+      ? cachedListingKey
+      : undefined;
 
   const now = Number(block?.timestamp ?? BigInt(Math.floor(Date.now() / 1000)));
   const meta = ORDER_STATUS_META[order.status];

@@ -17,7 +17,7 @@ import {
 import { useCallback, useMemo, useState } from 'react';
 import { useAccount, useReadContract, useSignMessage, useSwitchChain, useWriteContract } from 'wagmi';
 
-import { TARGET_CHAIN_ID } from '@/config/chain';
+import { publicClient, TARGET_CHAIN_ID } from '@/config/chain';
 import { VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { pushInspection } from '@/store/inspector';
 import { useIdentityStore } from '@/store/identity';
@@ -127,6 +127,9 @@ export function useIdentityKeys(): UseIdentityKeys {
       setError('derive your identity keys first');
       return undefined;
     }
+    // Double-clicking would send a second transaction that reverts with
+    // AlreadyRegistered; the guard is the cheap half of the fix.
+    if (isRegistering) return undefined;
 
     setIsRegistering(true);
     setError(undefined);
@@ -137,12 +140,17 @@ export function useIdentityKeys(): UseIdentityKeys {
         functionName: 'registerIdentity',
         args: [keys.encryptionPubKey as `0x${string}`, keys.spendingPubKey as `0x${string}`, keys.viewingPubKey as `0x${string}`],
       });
-      pushInspection('note', 'Identity registered on-chain', {
+      pushInspection('note', 'Identity registration submitted', {
         txHash: hash,
         encryptionPubKey: keys.encryptionPubKey,
         spendingPubKey: keys.spendingPubKey,
         viewingPubKey: keys.viewingPubKey,
       });
+
+      // Wait for the receipt before refetching: on Sepolia the read can land on a
+      // node that has not seen the transaction yet, leaving the UI stuck on
+      // "not registered" and inviting a second (reverting) attempt.
+      await publicClient.waitForTransactionReceipt({ hash });
       await refetch();
       return hash;
     } catch (cause) {
@@ -151,7 +159,7 @@ export function useIdentityKeys(): UseIdentityKeys {
     } finally {
       setIsRegistering(false);
     }
-  }, [address, keys, refetch, writeContractAsync]);
+  }, [address, isRegistering, keys, refetch, writeContractAsync]);
 
   return {
     isConnected,
