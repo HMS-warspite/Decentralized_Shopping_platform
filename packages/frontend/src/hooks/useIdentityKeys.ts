@@ -19,6 +19,7 @@ import { useAccount, useReadContract, useSignMessage, useSwitchChain, useWriteCo
 
 import { publicClient, TARGET_CHAIN_ID } from '@/config/chain';
 import { VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
+import { useWalletReady } from '@/hooks/useWalletReady';
 import { pushInspection } from '@/store/inspector';
 import { useIdentityStore } from '@/store/identity';
 
@@ -55,6 +56,7 @@ export function useIdentityKeys(): UseIdentityKeys {
   const { writeContractAsync } = useWriteContract();
 
   const stored = useIdentityStore();
+  const wallet = useWalletReady();
   const [isDeriving, setIsDeriving] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -81,11 +83,19 @@ export function useIdentityKeys(): UseIdentityKeys {
       return undefined;
     }
 
+    // A stale connector throws `getChainId is not a function` deep inside wagmi;
+    // resolve a live one first and pass it explicitly.
+    const connector = await wallet.ensure();
+    if (!connector) {
+      setError('钱包连接状态已失效，请重新点击右上角 Connect Wallet');
+      return undefined;
+    }
+
     setIsDeriving(true);
     setError(undefined);
     try {
       const message = buildIdentityMessage(effectiveChainId, address);
-      const signature = await signMessageAsync({ message });
+      const signature = await signMessageAsync({ message, connector });
       const derived = deriveIdentityKeys(signature, effectiveChainId, address);
 
       stored.setKeys(address, effectiveChainId, derived);
@@ -112,7 +122,7 @@ export function useIdentityKeys(): UseIdentityKeys {
     } finally {
       setIsDeriving(false);
     }
-  }, [address, effectiveChainId, signMessageAsync, stored]);
+  }, [address, effectiveChainId, signMessageAsync, stored, wallet]);
 
   const { data: registeredData, isLoading: isRegisteredLoading, refetch } = useReadContract({
     address: VAULT_ADDRESS,
@@ -131,6 +141,12 @@ export function useIdentityKeys(): UseIdentityKeys {
     // AlreadyRegistered; the guard is the cheap half of the fix.
     if (isRegistering) return undefined;
 
+    const connector = await wallet.ensure();
+    if (!connector) {
+      setError('钱包连接状态已失效，请重新点击右上角 Connect Wallet');
+      return undefined;
+    }
+
     setIsRegistering(true);
     setError(undefined);
     try {
@@ -139,6 +155,7 @@ export function useIdentityKeys(): UseIdentityKeys {
         abi: VAULT_ABI,
         functionName: 'registerIdentity',
         args: [keys.encryptionPubKey as `0x${string}`, keys.spendingPubKey as `0x${string}`, keys.viewingPubKey as `0x${string}`],
+        connector,
       });
       pushInspection('note', 'Identity registration submitted', {
         txHash: hash,
@@ -159,7 +176,7 @@ export function useIdentityKeys(): UseIdentityKeys {
     } finally {
       setIsRegistering(false);
     }
-  }, [address, isRegistering, keys, refetch, writeContractAsync]);
+  }, [address, isRegistering, keys, refetch, wallet, writeContractAsync]);
 
   return {
     isConnected,

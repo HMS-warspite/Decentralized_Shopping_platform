@@ -19,6 +19,7 @@ import { CORE_ABI, CORE_ADDRESS } from '@/config/contracts';
 import { Button, Field, Note, Panel, ProgressBar, SectionTitle, Stat } from '@/components/ui';
 import { IdentityStatus } from '@/components/IdentityStatus';
 import { useIdentityKeys } from '@/hooks/useIdentityKeys';
+import { useWalletReady } from '@/hooks/useWalletReady';
 import { productIdFromReceipt } from '@/lib/events';
 import { formatBytes, formatEth } from '@/lib/format';
 import { downloadJson } from '@/lib/bmt';
@@ -41,6 +42,7 @@ export function ListProductPage() {
   const { address, isConnected } = useAccount();
   const { writeContractAsync } = useWriteContract();
   const identity = useIdentityKeys();
+  const wallet = useWalletReady();
 
   const [track, setTrack] = useState<Track>('physical');
   const [name, setName] = useState('');
@@ -200,6 +202,12 @@ export function ListProductPage() {
       return;
     }
 
+    const connector = await wallet.ensure();
+    if (!connector) {
+      setError('钱包连接状态已失效，请重新点击右上角 Connect Wallet');
+      return;
+    }
+
     setSubmitting(true);
     setError(undefined);
 
@@ -254,12 +262,14 @@ export function ListProductPage() {
                   encryptedFileCID,
                 },
               ],
+              connector,
             })
           : await writeContractAsync({
               address: CORE_ADDRESS,
               abi: CORE_ABI,
               functionName: 'listPhysicalProduct',
               args: [priceWei, BigInt(Math.max(1, Number(stock) || 1)), metadataRef.uri],
+              connector,
             });
 
       const receipt = await publicClient.waitForTransactionReceipt({ hash });

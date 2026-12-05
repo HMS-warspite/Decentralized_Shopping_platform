@@ -31,6 +31,7 @@ import { BPS_DENOMINATOR, BUYER_DEPOSIT_BPS } from '@/config/constants';
 import { CORE_ABI, CORE_ADDRESS, VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Field, Modal, Note, Panel, Pill, SectionTitle, Stat } from '@/components/ui';
 import { useProduct, useReviews, useSellerStats } from '@/hooks/useProtocolData';
+import { useWalletReady } from '@/hooks/useWalletReady';
 import { orderIdFromReceipt } from '@/lib/events';
 import { formatBps, formatEth, shortAddress } from '@/lib/format';
 import { downloadJson } from '@/lib/bmt';
@@ -65,6 +66,7 @@ export function ProductDetailPage() {
 
   const { address, isConnected } = useAccount();
   const { writeContractAsync } = useWriteContract();
+  const wallet = useWalletReady();
 
   const [shipping, setShipping] = useState<ShippingAddress>(EMPTY_SHIPPING);
   const [busy, setBusy] = useState(false);
@@ -99,6 +101,12 @@ export function ProductDetailPage() {
   async function checkout() {
     if (!product || !address || !sellerIdentity?.registered) {
       setError('the seller has not registered identity keys yet — a private checkout is impossible');
+      return;
+    }
+
+    const connector = await wallet.ensure();
+    if (!connector) {
+      setError('钱包连接状态已失效，请重新点击右上角 Connect Wallet');
       return;
     }
 
@@ -170,6 +178,7 @@ export function ProductDetailPage() {
                 shippingCID!,
               ],
               value: totalPhysical,
+              connector,
             })
           : await writeContractAsync({
               address: CORE_ADDRESS,
@@ -183,6 +192,7 @@ export function ProductDetailPage() {
                 commitmentHex,
               ],
               value: product.price,
+              connector,
             });
 
       const txReceipt = await publicClient.waitForTransactionReceipt({ hash });

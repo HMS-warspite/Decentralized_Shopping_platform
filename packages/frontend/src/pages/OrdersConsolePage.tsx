@@ -31,6 +31,7 @@ import { publicClient } from '@/config/chain';
 import { CORE_ABI, CORE_ADDRESS, VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Modal, Note, Panel, Pill, ProgressBar, SectionTitle, Stat, Tabs } from '@/components/ui';
 import { useIdentityKeys } from '@/hooks/useIdentityKeys';
+import { useWalletReady } from '@/hooks/useWalletReady';
 import { useOrders, useProduct } from '@/hooks/useProtocolData';
 import { formatDuration, formatEth, shortAddress, timeAgo } from '@/lib/format';
 import { downloadBlob, downloadJson } from '@/lib/bmt';
@@ -135,6 +136,22 @@ function EscrowHeader() {
   const { writeContractAsync } = useWriteContract();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | undefined>();
+  const wallet = useWalletReady();
+
+  /**
+   * Every order action goes through here: resolve a live connector first (a
+   * stale one throws `getChainId is not a function` inside wagmi), then pass it
+   * explicitly so the call cannot fall back to a broken session.
+   */
+  const write = useCallback(
+    async (args: Record<string, unknown>): Promise<`0x${string}`> => {
+      const connector = await wallet.ensure();
+      if (!connector) throw new Error('wallet connection lost — reconnect and retry');
+      return write({ ...args, connector } as never) as Promise<`0x${string}`>;
+    },
+    [wallet, writeContractAsync],
+  );
+
 
   const { data, refetch } = useReadContract({
     address: VAULT_ADDRESS,
@@ -150,7 +167,7 @@ function EscrowHeader() {
     setBusy(true);
     setMessage(undefined);
     try {
-      const hash = await writeContractAsync({
+      const hash = await write({
         address: VAULT_ADDRESS,
         abi: VAULT_ABI,
         functionName: 'withdrawPending',
@@ -197,6 +214,15 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
 
   const { product, metadata } = useProduct(order.productId);
   const identity = useIdentityKeys();
+  const wallet = useWalletReady();
+  const write = useCallback(
+    async (args: Record<string, unknown>): Promise<`0x${string}`> => {
+      const connector = await wallet.ensure();
+      if (!connector) throw new Error('wallet connection lost — reconnect and retry');
+      return write({ ...args, connector } as never) as Promise<`0x${string}`>;
+    },
+    [wallet, writeContractAsync],
+  );
   const cachedListingKey = useListingKeys((state) => state.byProduct[listingKeyId(order.productId)]);
 
   const [busy, setBusy] = useState<string | undefined>();
@@ -291,14 +317,14 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
       });
 
       return order.type === 'physical'
-        ? writeContractAsync({
+        ? write({
             address: CORE_ADDRESS,
             abi: CORE_ABI,
             functionName: 'acceptPhysicalOrder',
             args: [order.id],
             value: order.sellerCollateral,
           })
-        : writeContractAsync({
+        : write({
             address: CORE_ADDRESS,
             abi: CORE_ABI,
             functionName: 'acceptDigitalOrder',
@@ -313,7 +339,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
       // The proof blob is uploaded, only its CID goes on-chain.
       const { uploadJson } = await import('@/services/ipfsService');
       const ref = await uploadJson(proof);
-      return writeContractAsync({
+      return write({
         address: CORE_ADDRESS,
         abi: CORE_ABI,
         functionName: 'markShipped',
@@ -333,7 +359,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
         note: 'keccak256(key) must equal the committed keyHash — the contract enforces it',
       });
 
-      return writeContractAsync({
+      return write({
         address: CORE_ADDRESS,
         abi: CORE_ABI,
         functionName: 'revealDigitalKey',
@@ -446,7 +472,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
 
       if (verification.fraudType === 'ROOT') {
         const proof = verification.proof as Extract<typeof verification.proof, { index: number }>;
-        return writeContractAsync({
+        return write({
           address: CORE_ADDRESS,
           abi: CORE_ABI,
           functionName: 'submitRootFraudProof',
@@ -455,7 +481,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
       }
 
       const proof = verification.proof as Extract<typeof verification.proof, { parentIndex: number }>;
-      return writeContractAsync({
+      return write({
         address: CORE_ADDRESS,
         abi: CORE_ABI,
         functionName: 'submitNodeFraudProof',
@@ -572,7 +598,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="primary"
             onClick={() =>
               void run('Confirm delivery', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'confirmDelivery',
@@ -597,7 +623,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
               variant="ghost"
               onClick={() =>
                 void run('Confirm receipt', () =>
-                  writeContractAsync({
+                  write({
                     address: CORE_ADDRESS,
                     abi: CORE_ABI,
                     functionName: 'confirmDelivery',
@@ -624,7 +650,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="primary"
             onClick={() =>
               void run('Finalize digital order', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'finalizeDigitalOrder',
@@ -650,7 +676,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="ghost"
             onClick={() =>
               void run('Cancel unaccepted', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'cancelUnaccepted',
@@ -669,7 +695,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="ghost"
             onClick={() =>
               void run('Cancel unshipped', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'cancelUnshipped',
@@ -688,7 +714,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="ghost"
             onClick={() =>
               void run('Cancel unrevealed', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'cancelUnrevealed',
@@ -707,7 +733,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             variant="ghost"
             onClick={() =>
               void run('Claim delivery timeout', () =>
-                writeContractAsync({
+                write({
                   address: CORE_ADDRESS,
                   abi: CORE_ABI,
                   functionName: 'claimDeliveryTimeout',
@@ -850,7 +876,7 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
               onClick={() => {
                 setShowSlash(false);
                 void run('Mutual burn', () =>
-                  writeContractAsync({
+                  write({
                     address: CORE_ADDRESS,
                     abi: CORE_ABI,
                     functionName: 'triggerMutuallyAssuredSlash',
