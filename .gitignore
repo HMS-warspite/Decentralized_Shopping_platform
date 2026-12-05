@@ -59,8 +59,9 @@ packages/frontend/public/zk/*.zkey
 AGENTS.md
 TECHNICAL_ARCHITECTURE_AND_DEV_GUIDE.md
 
-# Per-phase reports and audit snapshots (local working notes).
+# Per-phase reports, audit snapshots and debug logs (local working notes).
 reports/
+*-debug.txt
 phase*-audit.txt
 phase*-diff.txt
 phase*-fixes-diff.txt
