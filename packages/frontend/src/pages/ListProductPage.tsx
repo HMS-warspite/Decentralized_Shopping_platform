@@ -14,16 +14,19 @@ import { parseEther } from 'viem';
 import { useAccount, useReadContract, useWriteContract } from 'wagmi';
 
 import { publicClient } from '@/config/chain';
-import { MAX_LISTING_BYTES } from '@/config/constants';
+import { BPS_DENOMINATOR, BUYER_DEPOSIT_BPS, MAX_LISTING_BYTES } from '@/config/constants';
 import { CORE_ABI, CORE_ADDRESS } from '@/config/contracts';
 import { Button, Field, Note, Panel, ProgressBar, SectionTitle, Stat } from '@/components/ui';
+import { IdentityStatus } from '@/components/IdentityStatus';
+import { useIdentityKeys } from '@/hooks/useIdentityKeys';
+import { productIdFromReceipt } from '@/lib/events';
 import { formatBytes, formatEth } from '@/lib/format';
 import { downloadJson } from '@/lib/bmt';
 import type { ProductMetadata } from '@/lib/bmtTypes';
 import { uploadBytes, uploadJson, IPFS_MODE } from '@/services/ipfsService';
 import { runWorkerJob } from '@/services/workerClient';
 import { pushInspection } from '@/store/inspector';
-import { useListingKeys } from '@/store/listingKeys';
+import { listingKeyId, useListingKeys } from '@/store/listingKeys';
 import type { BuildBundleResult, WorkerProgress } from '@/workers/protocol';
 
 type Track = 'physical' | 'digital';
@@ -37,6 +40,7 @@ export function ListProductPage() {
   const navigate = useNavigate();
   const { address, isConnected } = useAccount();
   const { writeContractAsync } = useWriteContract();
+  const identity = useIdentityKeys();
 
   const [track, setTrack] = useState<Track>('physical');
   const [name, setName] = useState('');
@@ -205,12 +209,6 @@ export function ListProductPage() {
 
       const metadataRef = await uploadJson(metadata);
 
-      const productId = (await publicClient.readContract({
-        address: CORE_ADDRESS,
-        abi: CORE_ABI,
-        functionName: 'nextProductId',
-      })) as bigint;
-
       const hash =
         track === 'digital' && bundle && encryptedFileCID
           ? await writeContractAsync({
@@ -237,6 +235,15 @@ export function ListProductPage() {
               args: [priceWei, BigInt(Math.max(1, Number(stock) || 1)), metadataRef.uri],
             });
 
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+
+      // The id is in the event this transaction emitted — reading `nextProductId`
+      // before sending is a race with any other seller.
+      const productId = productIdFromReceipt(receipt.logs);
+      if (productId === undefined) {
+        throw new Error('listing mined but no ProductListed event was found in the receipt');
+      }
+
       pushInspection('note', 'Listing submitted', {
         txHash: hash,
         productId: productId.toString(),
@@ -245,14 +252,13 @@ export function ListProductPage() {
         metadataCID: metadataRef.uri,
         encryptedFileCID,
         storage: IPFS_MODE,
+        idSource: 'ProductListed event in the receipt',
       });
-
-      await publicClient.waitForTransactionReceipt({ hash });
 
       // Remember the symmetric key so the seller can reveal it from /orders
       // without re-uploading the file. Session-scoped: never sent anywhere.
       if (track === 'digital' && bundle) {
-        useListingKeys.getState().remember(productId.toString(), {
+        useListingKeys.getState().remember(listingKeyId(productId), {
           key: bundle.key,
           fileName: bundle.fileName,
           keyHash: bundle.keyHash,
@@ -465,6 +471,22 @@ export function ListProductPage() {
 
       <div className="space-y-4">
         <Panel className="p-5">
+          <SectionTitle
+            title="Seller identity"
+            hint="Buyers encrypt the shipping address to these keys and derive the payout address from them."
+          />
+          <IdentityStatus />
+          {identity.keys && !identity.registered ? (
+            <div className="mt-2">
+              <Note tone="warn">
+                Register before you publish: an unregistered seller cannot receive a private order,
+                because the buyer has no public key to encrypt to.
+              </Note>
+            </div>
+          ) : null}
+        </Panel>
+
+        <Panel className="p-5">
           <SectionTitle title="Collateral preview" hint="Snapshotted at order creation, locked by the seller on accept." />
           <div className="space-y-2">
             <Stat
@@ -473,7 +495,19 @@ export function ListProductPage() {
               hint="d_S(R) = price × rate(R)"
             />
             <Stat label="price" value={`${formatEth(priceWei)} ETH`} />
-            <Stat label="buyer deposit" value={`${formatEth(priceWei / 4n)} ETH`} hint="25% honesty bond, refunded on confirmation" />
+            <Stat
+              label="buyer deposit"
+              value={
+                track === 'physical'
+                  ? `${formatEth((priceWei * BUYER_DEPOSIT_BPS) / BPS_DENOMINATOR)} ETH`
+                  : '0 ETH'
+              }
+              hint={
+                track === 'physical'
+                  ? '25% honesty bond, refunded on confirmation'
+                  : 'digital orders carry no buyer deposit — the seller locks collateral instead'
+              }
+            />
           </div>
 
           <div className="mt-4">

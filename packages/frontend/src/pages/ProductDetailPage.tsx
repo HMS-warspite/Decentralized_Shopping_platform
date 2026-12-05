@@ -27,13 +27,15 @@ import { toHex } from 'viem';
 import { useAccount, useReadContract, useWriteContract } from 'wagmi';
 
 import { publicClient } from '@/config/chain';
+import { BPS_DENOMINATOR, BUYER_DEPOSIT_BPS } from '@/config/constants';
 import { CORE_ABI, CORE_ADDRESS, VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Field, Modal, Note, Panel, Pill, SectionTitle, Stat } from '@/components/ui';
 import { useProduct, useReviews, useSellerStats } from '@/hooks/useProtocolData';
-import { formatBps, formatEth, shortAddress, timeAgo } from '@/lib/format';
+import { orderIdFromReceipt } from '@/lib/events';
+import { formatBps, formatEth, shortAddress } from '@/lib/format';
 import { downloadJson } from '@/lib/bmt';
 import type { ReviewFeedItem } from '@/hooks/useProtocolData';
-import { uploadJson } from '@/services/ipfsService';
+import { fetchJson, uploadJson } from '@/services/ipfsService';
 import { pushInspection } from '@/store/inspector';
 
 const EMPTY_SHIPPING: ShippingAddress = {
@@ -85,7 +87,8 @@ export function ProductDetailPage() {
 
   const sellerStats = product ? stats[product.seller.toLowerCase()] : undefined;
 
-  const buyerDeposit = product ? product.price / 4n : 0n;
+  // Single source of truth for the 25% honesty bond (see config/constants).
+  const buyerDeposit = product ? (product.price * BUYER_DEPOSIT_BPS) / BPS_DENOMINATOR : 0n;
   const totalPhysical = product ? product.price + buyerDeposit : 0n;
 
   const collateralAtOrder = useMemo(() => {
@@ -152,12 +155,6 @@ export function ProductDetailPage() {
         note: 'the pre-image stays in your receipt; it is never sent anywhere',
       });
 
-      const orderId = (await publicClient.readContract({
-        address: CORE_ADDRESS,
-        abi: CORE_ABI,
-        functionName: 'nextOrderId',
-      })) as bigint;
-
       const hash =
         product.type === 'physical'
           ? await writeContractAsync({
@@ -188,6 +185,15 @@ export function ProductDetailPage() {
               value: product.price,
             });
 
+      const txReceipt = await publicClient.waitForTransactionReceipt({ hash });
+
+      // Take the id from the OrderCreated event rather than from a pre-read of
+      // `nextOrderId` (another buyer may have taken that id in between).
+      const orderId = orderIdFromReceipt(txReceipt.logs);
+      if (orderId === undefined) {
+        throw new Error('order mined but no OrderCreated event was found in the receipt');
+      }
+
       pushInspection('collateral', 'Order funded', {
         orderId: orderId.toString(),
         price: product.price.toString(),
@@ -195,9 +201,8 @@ export function ProductDetailPage() {
         sellerCollateralAtOrder: collateralAtOrder?.toString() ?? '0',
         rateBps: sellerStats?.collateralBps ?? 10_000,
         txHash: hash,
+        idSource: 'OrderCreated event in the receipt',
       });
-
-      await publicClient.waitForTransactionReceipt({ hash });
 
       const receipt = await buildReviewReceipt({
         productId: product.id,
@@ -469,6 +474,25 @@ export function ProductDetailPage() {
 }
 
 function ReviewRow({ review }: { review: ReviewFeedItem }) {
+  // `reviewCid` is a content id, not the text. Resolve it, and fall back to the
+  // raw string for older reviews (or a store that no longer has the blob).
+  const { data: body } = useQuery({
+    queryKey: ['review-body', review.reviewCid],
+    enabled: Boolean(review.reviewCid),
+    staleTime: Infinity,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const parsed = await fetchJson<{ comment?: string }>(review.reviewCid);
+        return typeof parsed?.comment === 'string' ? parsed.comment : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  });
+
+  const text = body ?? review.reviewCid ?? '—';
+
   return (
     <li className="rounded-lg border border-ink-700 bg-ink-900/50 px-3 py-2.5">
       <div className="flex items-center justify-between gap-3">
@@ -490,8 +514,11 @@ function ReviewRow({ review }: { review: ReviewFeedItem }) {
         </span>
       </div>
       <p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-mist-300">
-        {review.reviewCid || '—'}
+        {text}
       </p>
+      {review.reviewCid ? (
+        <p className="mt-1 break-all font-mono text-[10px] text-mist-700">cid {review.reviewCid}</p>
+      ) : null}
     </li>
   );
 }

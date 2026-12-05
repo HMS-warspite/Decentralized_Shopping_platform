@@ -24,6 +24,12 @@ import {
   verifyDecryptedBMT,
 } from '@shadow-bazaar/shared-crypto';
 import { serializeEncNodes, deserializeEncNodes } from '@/lib/ciphertext';
+import {
+  LEAF_INSERTED_TOPIC,
+  leavesInOrder,
+  parseLeafInsertedLogs,
+  type RawRpcLog,
+} from '@/lib/treeLogs';
 import type {
   BuildBundlePayload,
   BuildBundleResult,
@@ -43,15 +49,6 @@ const ctx = self as unknown as {
   onmessage: ((event: MessageEvent<WorkerRequest>) => void) | null;
 };
 
-/**
- * topic0 of `LeafInserted(uint256,uint256,uint256)`.
- *
- * Precomputed instead of imported: `ethers` is not a dependency of the frontend
- * (it would add ~200 kB to the worker bundle for one keccak call), and the value
- * is fixed by the event signature.
- */
-const LEAF_INSERTED_TOPIC = '0xcb249c8292372bd11f567786635483fca9e635030baafca55ff1a8940141d221';
-
 function report(id: string, phase: string, percent: number, detail?: string): void {
   ctx.postMessage({ id, kind: 'progress', progress: { phase, percent, detail } });
 }
@@ -67,18 +64,17 @@ function randomEntropy(): Uint8Array {
   return bytes;
 }
 
-interface RawLog {
-  blockNumber: string;
-  logIndex: string;
-  data: string;
+interface EthGetLogsResponse {
+  result?: RawRpcLog[];
+  error?: { message: string };
 }
 
 /**
  * Read every `LeafInserted` leaf in insertion order.
  *
- * Sorting by (blockNumber, logIndex) is what makes the rebuilt tree match the
- * on-chain tree byte-for-byte; `eth_getLogs` returns them in that order in
- * practice, but relying on it would be a silent correctness bug on a reorg.
+ * The logs are decoded properly (64-byte data = leaf ‖ root, `leafIndex` in
+ * topics[1]) and sorted by `leafIndex` inside `parseLeafInsertedLogs`, which is
+ * what makes the rebuilt tree identical to the on-chain one.
  */
 async function fetchLeaves(rpcUrl: string, treeAddress: string, fromBlock = 0): Promise<bigint[]> {
   const response = await fetch(rpcUrl, {
@@ -99,17 +95,10 @@ async function fetchLeaves(rpcUrl: string, treeAddress: string, fromBlock = 0): 
     }),
   });
 
-  const payload = (await response.json()) as { result?: RawLog[]; error?: { message: string } };
+  const payload = (await response.json()) as EthGetLogsResponse;
   if (payload.error) throw new Error(`eth_getLogs failed: ${payload.error.message}`);
-  const logs = payload.result ?? [];
 
-  return logs
-    .slice()
-    .sort((a, b) => {
-      const blockDelta = Number(BigInt(a.blockNumber) - BigInt(b.blockNumber));
-      return blockDelta !== 0 ? blockDelta : Number(BigInt(a.logIndex) - BigInt(b.logIndex));
-    })
-    .map((log) => BigInt(log.data));
+  return leavesInOrder(parseLeafInsertedLogs(payload.result ?? []));
 }
 
 async function generateZkProof(

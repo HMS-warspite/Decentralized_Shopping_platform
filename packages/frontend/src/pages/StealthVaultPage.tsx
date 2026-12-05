@@ -12,19 +12,19 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import {
-  scanAndRecoverStealthKey,
   signStealthWithdrawalEIP712,
   stealthWithdrawalDomain,
   type StealthAnnouncement,
 } from '@shadow-bazaar/shared-crypto';
-import { useQuery } from '@tanstack/react-query';
-import { isAddress } from 'viem';
+import { isAddress, parseEther } from 'viem';
 import { useAccount, useReadContracts } from 'wagmi';
 
 import { publicClient, TARGET_CHAIN_ID } from '@/config/chain';
 import { VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Field, Note, Panel, Pill, ProgressBar, SectionTitle, Stat } from '@/components/ui';
+import { IdentityStatus } from '@/components/IdentityStatus';
 import { useIdentityKeys } from '@/hooks/useIdentityKeys';
+import { parseViewTag } from '@/lib/announcements';
 import { formatEth, shortAddress } from '@/lib/format';
 import { RelayError, relayStealthWithdraw } from '@/lib/relayer';
 import { pushInspection } from '@/store/inspector';
@@ -40,7 +40,7 @@ interface Discovered {
 }
 
 export function StealthVaultPage() {
-  const { address, isConnected } = useAccount();
+  const { isConnected } = useAccount();
   const identity = useIdentityKeys();
 
   const [progress, setProgress] = useState<WorkerProgress | undefined>();
@@ -118,7 +118,10 @@ export function StealthVaultPage() {
       const announcements: StealthAnnouncement[] = logs.map((log) => ({
         stealthAddress: (log.args.stealthAddress ?? '0x') as string,
         ephemeralPubKey: (log.args.ephemeralPubKey ?? '0x') as string,
-        viewTag: Number(BigInt((log.args.metadata ?? '0x0') as string)),
+        // `metadata` is attacker-controlled bytes. `BigInt('0x')` throws a
+        // SyntaxError, which would escape the per-announcement guard inside the
+        // scanner and break the whole scan; `-1` simply never matches.
+        viewTag: parseViewTag(log.args.metadata as string | undefined),
       }));
 
       setProgress({ phase: 'Deriving shared secrets', percent: 35, detail: `${announcements.length} announcements` });
@@ -171,9 +174,11 @@ export function StealthVaultPage() {
         return;
       }
 
+      // `Number(fee) * 1e18` silently rounds (0.1 + 0.2 style errors land in the
+      // wei), so parse the decimal string exactly.
       const fee = (() => {
         try {
-          return BigInt(Math.floor(Number(feeEth || '0') * 1e18));
+          return parseEther(feeEth || '0');
         } catch {
           return 0n;
         }
@@ -273,13 +278,11 @@ export function StealthVaultPage() {
             The scan itself is local, but the vault needs your wallet to derive your viewing key once.
           </Note>
         ) : !identity.keys ? (
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="space-y-2">
             <Note tone="info">
               Derive your identity keys first — one signature, then the scanner can find your payments.
             </Note>
-            <Button variant="primary" onClick={() => void identity.derive()} loading={identity.isDeriving}>
-              Derive keys
-            </Button>
+            <IdentityStatus />
           </div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-4">

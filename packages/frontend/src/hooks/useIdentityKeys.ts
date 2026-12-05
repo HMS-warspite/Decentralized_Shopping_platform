@@ -7,13 +7,13 @@
  * `(domain, chainId, address)`, so a signature harvested elsewhere is useless.
  */
 
+// Deep imports on purpose: the package index re-exports the Poseidon tree,
+// which drags circomlibjs into the always-loaded header bundle.
+import { buildIdentityMessage, deriveIdentityKeys, type IdentityKeys } from '@shadow-bazaar/shared-crypto/e2ee';
 import {
-  buildIdentityMessage,
-  deriveIdentityKeys,
   generateStealthMetaAddress,
-  type IdentityKeys,
   type StealthMetaAddress,
-} from '@shadow-bazaar/shared-crypto';
+} from '@shadow-bazaar/shared-crypto/stealth';
 import { useCallback, useMemo, useState } from 'react';
 import { useAccount, useReadContract, useSignMessage, useSwitchChain, useWriteContract } from 'wagmi';
 

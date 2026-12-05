@@ -42,10 +42,14 @@ export const VAULT_ADDRESS = asAddress(
   'VAULT_ADDRESS',
 );
 /** Poseidon tree, needed to read `LeafInserted` when building a review witness. */
-export const TREE_ADDRESS = asAddress(undefined, file.contracts.tree, 'TREE_ADDRESS');
+export const TREE_ADDRESS = asAddress(import.meta.env.VITE_TREE_ADDRESS, file.contracts.tree, 'TREE_ADDRESS');
 
 /** Reputation engine, needed for the `R` / collateral badges. */
-export const ENGINE_ADDRESS = asAddress(undefined, file.contracts.engine, 'ENGINE_ADDRESS');
+export const ENGINE_ADDRESS = asAddress(
+  import.meta.env.VITE_ENGINE_ADDRESS,
+  file.contracts.engine,
+  'ENGINE_ADDRESS',
+);
 
 export const CORE_ABI = file.abi.core as unknown as Abi;
 export const VAULT_ABI = file.abi.vault as unknown as Abi;

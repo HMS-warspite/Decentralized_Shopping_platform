@@ -34,12 +34,15 @@ export function useProducts(): ProductsResult {
     query: { refetchInterval: REFETCH_INTERVAL },
   });
 
-  const count = Number((nextId as bigint | undefined) ?? 0n);
+  // ids start at 1 (`productId = nextProductId++`), so the valid range is
+  // 1 .. nextId-1. Iterating from 0 would call `getProduct(0)` every poll and
+  // revert with UnknownProduct forever.
+  const count = Math.max(0, Number((nextId as bigint | undefined) ?? 1n) - 1);
   const contracts = Array.from({ length: count }, (_, index) => ({
     address: CORE_ADDRESS,
     abi: CORE_ABI,
     functionName: 'getProduct' as const,
-    args: [BigInt(index)] as const,
+    args: [BigInt(index + 1)] as const,
   }));
 
   const { data, isLoading, refetch } = useReadContracts({
@@ -158,12 +161,13 @@ export function useOrders(account: Address | undefined): OrdersResult {
     query: { refetchInterval: REFETCH_INTERVAL },
   });
 
-  const count = Number((nextId as bigint | undefined) ?? 0n);
+  // Same 1-indexed range as products: orders live in 1 .. nextOrderId-1.
+  const count = Math.max(0, Number((nextId as bigint | undefined) ?? 1n) - 1);
   const contracts = Array.from({ length: count }, (_, index) => ({
     address: CORE_ADDRESS,
     abi: CORE_ABI,
     functionName: 'getOrder' as const,
-    args: [BigInt(index)] as const,
+    args: [BigInt(index + 1)] as const,
   }));
 
   const { data, isLoading, refetch } = useReadContracts({

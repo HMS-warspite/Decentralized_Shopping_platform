@@ -49,10 +49,17 @@ export function deserializeEncNodes(bytes: Uint8Array, nodeCount: number): strin
   return nodes;
 }
 
-/** `2^ceil(log2(ceil(len/32))) * 2` nodes, matching `buildPlaintextBMT`. */
+/**
+ * `2^ceil(log2(ceil(len/32))) * 2` nodes, matching `buildPlaintextBMT`.
+ *
+ * The contract's `MIN_BMT_DEPTH` is 1, so a tiny file still produces a depth-1
+ * tree (2 leaves, 4 nodes). Returning 2 for an empty file would desynchronise
+ * the buyer's node count from the committed `bmtDepth`.
+ */
 export function nodeCountForFileLength(fileLength: number): number {
   const chunks = Math.max(1, Math.ceil(fileLength / 32));
   let leaves = 1;
   while (leaves < chunks) leaves *= 2;
+  if (leaves < 2) leaves = 2;
   return leaves * 2;
 }

@@ -145,6 +145,9 @@ importers:
       vite-plugin-node-polyfills:
         specifier: ^0.22.0
         version: 0.22.0(rollup@4.69.3)(vite@5.4.21(@types/node@22.20.7))
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@22.20.7)
 
   packages/relayer:
     dependencies:

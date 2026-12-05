@@ -7,12 +7,14 @@
     "baseUrl": ".",
     "paths": {
       "@shadow-bazaar/shared-crypto": ["../shared-crypto/src/index.ts"],
+      "@shadow-bazaar/shared-crypto/e2ee": ["../shared-crypto/src/e2ee.ts"],
+      "@shadow-bazaar/shared-crypto/stealth": ["../shared-crypto/src/stealth.ts"],
       "@deployments": ["../shared-crypto/src/deployments.json"],
       "@/*": ["./src/*"]
     },
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts"],
+  "include": ["src", "test", "vite.config.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

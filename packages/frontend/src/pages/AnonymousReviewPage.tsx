@@ -10,12 +10,8 @@
  * `NullifierAlreadyUsed` guard — one purchase, one review, forever.
  */
 
-import { useCallback, useMemo, useState } from 'react';
-import {
-  computeCommitment,
-  computeReviewCidHash,
-  type ReviewReceipt,
-} from '@shadow-bazaar/shared-crypto';
+import { useCallback, useState } from 'react';
+import { computeCommitment, type ReviewReceipt } from '@shadow-bazaar/shared-crypto';
 
 import { TARGET_CHAIN_ID, TARGET_RPC } from '@/config/chain';
 import { RATINGS, ZK_WASM_URL, ZK_ZKEY_URL } from '@/config/constants';
@@ -24,6 +20,7 @@ import { Button, Field, Note, Panel, Pill, ProgressBar, SectionTitle, Stat } fro
 import { RelayError, relayZkReview, type ZkReviewPayload } from '@/lib/relayer';
 import { formatDuration } from '@/lib/format';
 import { pushInspection } from '@/store/inspector';
+import { uploadJson } from '@/services/ipfsService';
 import { runWorkerJob } from '@/services/workerClient';
 import type { WorkerProgress } from '@/workers/protocol';
 
@@ -44,15 +41,15 @@ export function AnonymousReviewPage() {
   const [replayResult, setReplayResult] = useState<string | undefined>();
   const [payload, setPayload] = useState<ZkReviewPayload | undefined>();
   const [elapsed, setElapsed] = useState<number | undefined>();
+  const [publishedCid, setPublishedCid] = useState<string | undefined>();
   const [dragging, setDragging] = useState(false);
-
-  const reviewCidHash = useMemo(() => (body ? computeReviewCidHash(body).toString() : undefined), [body]);
 
   const loadReceipt = useCallback(async (text: string, fileName = 'receipt.json') => {
     setError(undefined);
     setTxHash(undefined);
     setPayload(undefined);
     setReplayResult(undefined);
+    setPublishedCid(undefined);
 
     try {
       const parsed = JSON.parse(text) as Partial<ReviewReceipt>;
@@ -113,6 +110,14 @@ export function AnonymousReviewPage() {
     setReplayResult(undefined);
 
     try {
+      // The body goes to content-addressed storage first; only its CID is hashed
+      // into the proof. That keeps long reviews off-chain and still binds the
+      // exact text: swap the CID and `reviewCidHash` no longer matches.
+      setProgress({ phase: 'Publishing review body', percent: 4, detail: 'POST /api/ipfs-dev' });
+      const bodyRef = await uploadJson({ comment: body, createdAt: Math.floor(Date.now() / 1000) });
+      const reviewCid = bodyRef.cid;
+      setPublishedCid(reviewCid);
+
       const result = await runWorkerJob(
         'GENERATE_ZK_PROOF',
         {
@@ -124,7 +129,7 @@ export function AnonymousReviewPage() {
           secret: receipt.secret,
           nullifier: receipt.nullifier,
           rating,
-          reviewCid: body,
+          reviewCid,
         },
         setProgress,
       );
@@ -134,7 +139,7 @@ export function AnonymousReviewPage() {
       const nextPayload: ZkReviewPayload = {
         proof: result.proof,
         publicSignals: result.publicSignals,
-        reviewCid: body,
+        reviewCid,
       };
       setPayload(nextPayload);
 
@@ -311,9 +316,9 @@ export function AnonymousReviewPage() {
               />
             </Field>
 
-            {reviewCidHash ? (
+            {publishedCid ? (
               <p className="mt-2 break-all font-mono text-[10px] text-mist-700">
-                reviewCidHash = keccak256(body) mod p = {reviewCidHash}
+                review body → {publishedCid} · reviewCidHash = keccak256(cid) mod p
               </p>
             ) : null}
 

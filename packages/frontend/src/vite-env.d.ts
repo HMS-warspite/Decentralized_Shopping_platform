@@ -18,6 +18,8 @@ interface ImportMetaEnv {
   /** Overrides for the addresses baked into `deployments.json`. */
   readonly VITE_CORE_ADDRESS?: string;
   readonly VITE_VAULT_ADDRESS?: string;
+  readonly VITE_TREE_ADDRESS?: string;
+  readonly VITE_ENGINE_ADDRESS?: string;
   /** Per-chain RPC overrides. */
   readonly VITE_RPC_31337?: string;
   readonly VITE_RPC_11155111?: string;

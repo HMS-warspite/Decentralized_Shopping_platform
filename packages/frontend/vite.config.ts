@@ -23,18 +23,34 @@ const polyfills = () =>
 export default defineConfig({
   plugins: [react(), polyfills()],
   resolve: {
-    alias: {
-      // Consume the crypto library as TypeScript source: single source of truth,
-      // no pre-build step, and Vite can tree-shake it in the production bundle.
-      '@shadow-bazaar/shared-crypto': fileURLToPath(
-        new URL('../shared-crypto/src/index.ts', import.meta.url),
-      ),
-      // Deployment addresses + ABIs, written by contracts/scripts/deploy.ts.
-      '@deployments': fileURLToPath(
-        new URL('../shared-crypto/src/deployments.json', import.meta.url),
-      ),
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
+    // Array form with the most specific entries first: the alias plugin matches
+    // by prefix, so a bare `@shadow-bazaar/shared-crypto` entry placed first
+    // would swallow `/e2ee` and resolve to `index.ts/e2ee`.
+    alias: [
+      {
+        find: '@shadow-bazaar/shared-crypto/e2ee',
+        replacement: fileURLToPath(new URL('../shared-crypto/src/e2ee.ts', import.meta.url)),
+      },
+      {
+        find: '@shadow-bazaar/shared-crypto/stealth',
+        replacement: fileURLToPath(new URL('../shared-crypto/src/stealth.ts', import.meta.url)),
+      },
+      {
+        // Consume the crypto library as TypeScript source: single source of truth,
+        // no pre-build step, and Vite can tree-shake it in the production bundle.
+        find: '@shadow-bazaar/shared-crypto',
+        replacement: fileURLToPath(new URL('../shared-crypto/src/index.ts', import.meta.url)),
+      },
+      {
+        // Deployment addresses + ABIs, written by contracts/scripts/deploy.ts.
+        find: '@deployments',
+        replacement: fileURLToPath(new URL('../shared-crypto/src/deployments.json', import.meta.url)),
+      },
+      {
+        find: '@',
+        replacement: fileURLToPath(new URL('./src', import.meta.url)),
+      },
+    ],
   },
   worker: {
     format: 'es',

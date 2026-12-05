@@ -12,7 +12,6 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import {
   useAccount,
   useBlock,
@@ -22,17 +21,24 @@ import {
   useWriteContract,
 } from 'wagmi';
 
+import {
+  decryptShippingAddress,
+  type EncryptedEnvelope,
+  type ShippingAddress,
+} from '@shadow-bazaar/shared-crypto';
+
 import { publicClient } from '@/config/chain';
 import { CORE_ABI, CORE_ADDRESS, VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Modal, Note, Panel, Pill, ProgressBar, SectionTitle, Stat, Tabs } from '@/components/ui';
+import { useIdentityKeys } from '@/hooks/useIdentityKeys';
 import { useOrders, useProduct } from '@/hooks/useProtocolData';
 import { formatDuration, formatEth, shortAddress, timeAgo } from '@/lib/format';
 import { downloadBlob, downloadJson } from '@/lib/bmt';
 import { ORDER_STATUS_META, type OrderView } from '@/lib/protocol';
-import { fetchBytes } from '@/services/ipfsService';
+import { fetchBytes, fetchJson } from '@/services/ipfsService';
 import { runWorkerJob } from '@/services/workerClient';
 import { pushInspection } from '@/store/inspector';
-import { useListingKeys } from '@/store/listingKeys';
+import { listingKeyId, useListingKeys } from '@/store/listingKeys';
 import type { VerifyBundleResult, WorkerProgress } from '@/workers/protocol';
 
 /** The five on-chain timeout constants, read once. */
@@ -49,8 +55,12 @@ function useTimeouts() {
   });
 
   const at = (index: number) => Number((data?.[index]?.result as bigint | undefined) ?? 0n);
+  // Until every constant is loaded, no timeout button may be offered: treating a
+  // missing value as 0 would render "cancel" as available on the first paint.
+  const loaded = Boolean(data) && data!.length === 5 && data!.every((entry) => entry?.result !== undefined);
 
   return {
+    loaded,
     accept: at(0),
     ship: at(1),
     delivery: at(2),
@@ -186,7 +196,8 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
   const timeouts = useTimeouts();
 
   const { product, metadata } = useProduct(order.productId);
-  const listingKey = useListingKeys((state) => state.byProduct[order.productId.toString()]);
+  const identity = useIdentityKeys();
+  const listingKey = useListingKeys((state) => state.byProduct[listingKeyId(order.productId)]);
 
   const [busy, setBusy] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -197,6 +208,8 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
   const [proofText, setProofText] = useState('');
   const [progress, setProgress] = useState<WorkerProgress | undefined>();
   const [verification, setVerification] = useState<VerifyBundleResult | undefined>();
+  const [shipping, setShipping] = useState<ShippingAddress | undefined>();
+  const [keyFileError, setKeyFileError] = useState<string | undefined>();
 
   // Live key announcements: the seller reveals, the buyer's tab reacts without a
   // refresh. `order.revealedKey` is the fallback for a page loaded after the fact.
@@ -215,12 +228,17 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
   const now = Number(block?.timestamp ?? BigInt(Math.floor(Date.now() / 1000)));
   const meta = ORDER_STATUS_META[order.status];
 
-  const canCancelUnaccepted = order.status === 'Paid' && now >= order.createdAt + timeouts.accept;
-  const canCancelUnshipped = order.status === 'Accepted' && now >= order.stateUpdatedAt + timeouts.ship;
-  const canCancelUnrevealed = order.status === 'Accepted' && now >= order.stateUpdatedAt + timeouts.reveal;
-  const canClaimDelivery = order.status === 'Shipped' && now >= order.stateUpdatedAt + timeouts.delivery;
+  const t = timeouts.loaded ? timeouts : undefined;
+  const canCancelUnaccepted = Boolean(t) && order.status === 'Paid' && now >= order.createdAt + t!.accept;
+  // Unshipped only exists on the physical track — the digital one has no shipping step.
+  const canCancelUnshipped =
+    Boolean(t) && order.type === 'physical' && order.status === 'Accepted' && now >= order.stateUpdatedAt + t!.ship;
+  const canCancelUnrevealed =
+    Boolean(t) && order.type === 'digital' && order.status === 'Accepted' && now >= order.stateUpdatedAt + t!.reveal;
+  const canClaimDelivery = Boolean(t) && order.status === 'Shipped' && now >= order.stateUpdatedAt + t!.delivery;
   const canAccuse = order.status === 'Shipped';
-  const challengeOpen = order.status === 'KeyRevealed' && now < order.stateUpdatedAt + timeouts.challenge;
+  const challengeOpen = Boolean(t) && order.status === 'KeyRevealed' && now < order.stateUpdatedAt + t!.challenge;
+  const challengeExpired = Boolean(t) && order.status === 'KeyRevealed' && now >= order.stateUpdatedAt + t!.challenge;
 
   const revealedKey = announcedKey ?? order.revealedKey;
 
@@ -256,8 +274,11 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
       pushInspection('collateral', 'Collateral locked', {
         rate: 'rate(R) = max(2000, 10000·(1 − 0.15·ln(1+R)))',
         price: order.price.toString(),
-        collateral: collateral.toString(),
-        snapshot: 'computed at order creation, not now',
+        // What actually moves: the value snapshotted when the order was created.
+        lockedCollateral: order.sellerCollateral.toString(),
+        currentPreviewCollateral: collateral.toString(),
+        snapshot: 'locked amount is the order-time snapshot; the preview is only a cross-check',
+        matchesSnapshot: collateral === order.sellerCollateral,
       });
 
       return order.type === 'physical'
@@ -310,6 +331,46 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
         args: [order.id, key as `0x${string}`],
       });
     });
+
+  const decryptShipping = useCallback(async () => {
+    if (!order.encryptedShippingCID) {
+      setError('this order carries no encrypted address');
+      return;
+    }
+
+    let keys = identity.keys;
+    if (!keys) {
+      // Derive on demand: the seller may have landed here straight from a link.
+      keys = await identity.derive();
+      if (!keys) {
+        setError('deriving your identity keys is required to decrypt the address');
+        return;
+      }
+    }
+
+    setBusy('Decrypt address');
+    setError(undefined);
+    try {
+      const envelope = await fetchJson<EncryptedEnvelope>(order.encryptedShippingCID);
+      const plaintext = await decryptShippingAddress(envelope, keys.skEnc);
+      setShipping(plaintext);
+
+      pushInspection('ecies', 'Shipping address decrypted', {
+        orderId: order.id.toString(),
+        cid: order.encryptedShippingCID,
+        ephemeralPubKey: envelope.epk,
+        iv: envelope.iv,
+        ciphertextBytes: envelope.ct.length / 2 - 1,
+        kdf: 'HKDF-SHA256(shared, salt=epk, info=shadowbazaar/v1/e2ee/shipping)',
+        aead: 'AES-256-GCM',
+        plaintext,
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'cannot decrypt the address');
+    } finally {
+      setBusy(undefined);
+    }
+  }, [identity, order.encryptedShippingCID, order.id]);
 
   const decrypt = useCallback(async () => {
     if (!product || !metadata) {
@@ -453,18 +514,46 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
         {role === 'seller' && order.status === 'Accepted' && order.type === 'digital' ? (
           <>
             {listingKey ? (
-              <Pill tone="good">key in this tab · {listingKey.fileName}</Pill>
+              <Pill tone="good">key stored · {listingKey.fileName}</Pill>
             ) : (
-              <input
-                className="input max-w-[340px] font-mono"
-                placeholder="paste the 32-byte key (0x…)"
-                value={keyInput}
-                onChange={(event) => setKeyInput(event.target.value)}
-              />
+              <>
+                <input
+                  className="input max-w-[300px] font-mono"
+                  placeholder="paste the 32-byte key (0x…)"
+                  value={keyInput}
+                  onChange={(event) => setKeyInput(event.target.value)}
+                />
+                <label className="btn-ghost cursor-pointer text-[12px]">
+                  import .keys.json
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      setKeyFileError(undefined);
+                      void file.text().then((text) => {
+                        try {
+                          const parsed = JSON.parse(text) as { key?: string; exportedKey?: string };
+                          const candidate = (parsed.key ?? parsed.exportedKey ?? '').trim();
+                          if (!/^0x[0-9a-fA-F]{64}$/.test(candidate)) {
+                            throw new Error('file does not contain a 32-byte hex key');
+                          }
+                          setKeyInput(candidate);
+                        } catch (cause) {
+                          setKeyFileError(cause instanceof Error ? cause.message : 'cannot read the file');
+                        }
+                      });
+                    }}
+                  />
+                </label>
+              </>
             )}
             <Button variant="primary" onClick={() => void reveal()} loading={busy === 'Reveal key'}>
               Reveal key
             </Button>
+            {keyFileError ? <span className="font-mono text-[10px] text-rose-300">{keyFileError}</span> : null}
           </>
         ) : null}
 
@@ -493,12 +582,58 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
             <Button variant="primary" onClick={() => void decrypt()} loading={busy === 'Decrypt'}>
               Decrypt & verify bundle
             </Button>
+            {/* Happy path: the buyer may settle immediately instead of waiting out
+                the challenge window. */}
+            <Button
+              variant="ghost"
+              onClick={() =>
+                void run('Confirm receipt', () =>
+                  writeContractAsync({
+                    address: CORE_ADDRESS,
+                    abi: CORE_ABI,
+                    functionName: 'confirmDelivery',
+                    args: [order.id],
+                  }),
+                )
+              }
+              loading={busy === 'Confirm receipt'}
+            >
+              Confirm receipt & settle
+            </Button>
             {challengeOpen ? (
               <span className="font-mono text-[11px] text-amber-300/80">
                 challenge window open · {formatDuration(order.stateUpdatedAt + timeouts.challenge - now)}
               </span>
             ) : null}
           </>
+        ) : null}
+
+        {/* Once the window lapses either side may push the payout to the stealth
+            address; without this an honest digital sale could never settle. */}
+        {order.type === 'digital' && challengeExpired ? (
+          <Button
+            variant="primary"
+            onClick={() =>
+              void run('Finalize digital order', () =>
+                writeContractAsync({
+                  address: CORE_ADDRESS,
+                  abi: CORE_ABI,
+                  functionName: 'finalizeDigitalOrder',
+                  args: [order.id],
+                }),
+              )
+            }
+            loading={busy === 'Finalize digital order'}
+          >
+            Finalize digital order
+          </Button>
+        ) : null}
+
+        {/* Seller-side ECIES decryption (physical only). */}
+        {role === 'seller' && order.type === 'physical' && order.encryptedShippingCID ? (
+          <Button variant="ghost" onClick={() => void decryptShipping()} loading={busy === 'Decrypt address'}>
+            {shipping ? 'Re-decrypt shipping address' : 'Decrypt shipping address'}
+          </Button>
         ) : null}
 
         {role === 'buyer' && canCancelUnaccepted ? (
@@ -583,6 +718,21 @@ function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; o
           </Button>
         ) : null}
       </div>
+
+      {shipping ? (
+        <div className="mt-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3">
+          <div className="label text-emerald-300">decrypted shipping address</div>
+          <div className="mt-1.5 space-y-0.5 text-[12px] leading-relaxed text-mist-200">
+            <div className="font-medium">{shipping.name}</div>
+            {shipping.phone ? <div className="font-mono text-[11px] text-mist-400">{shipping.phone}</div> : null}
+            <div className="whitespace-pre-wrap">{shipping.address}</div>
+            {shipping.notes ? <div className="text-mist-400">note: {shipping.notes}</div> : null}
+          </div>
+          <p className="mt-1.5 font-mono text-[10px] text-emerald-300/60">
+            AES-256-GCM · decrypted locally with your X25519 key · the ciphertext stays on IPFS
+          </p>
+        </div>
+      ) : null}
 
       {progress ? (
         <div className="mt-3">

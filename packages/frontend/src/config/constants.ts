@@ -6,8 +6,13 @@
  * read resolves, plus hard caps that only exist client-side.
  */
 
-/** Buyer honesty deposit on the physical track: 25% of the price. */
-export const BUYER_DEPOSIT_BPS = 250n;
+/**
+ * Buyer honesty deposit on the physical track: 25% of the price.
+ *
+ * 2_500 bps = 25%. (The value used to read `250`, i.e. 2.5%, which made every
+ * "you pay" figure in the UI wrong by an order of magnitude.)
+ */
+export const BUYER_DEPOSIT_BPS = 2_500n;
 
 /** Basis-point denominator used by the collateral curve. */
 export const BPS_DENOMINATOR = 10_000n;

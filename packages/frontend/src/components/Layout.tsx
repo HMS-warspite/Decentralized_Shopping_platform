@@ -7,6 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router-dom';
 
 import { NETWORK_LABEL, RELAYER_URL } from '@/config/chain';
+import { IdentityStatus } from '@/components/IdentityStatus';
+import { useAccount } from 'wagmi';
 import { fetchRelayerHealth } from '@/lib/relayer';
 import { cx } from '@/components/ui';
 
@@ -44,6 +46,8 @@ function RelayerBadge() {
 }
 
 export function Layout() {
+  const { isConnected } = useAccount();
+
   return (
     <div className="flex min-h-full flex-col">
       <header className="sticky top-0 z-30 border-b border-ink-700/80 bg-ink-950/85 backdrop-blur">
@@ -90,6 +94,10 @@ export function Layout() {
           </div>
         </div>
       </header>
+
+      {/* Identity state strip: every privacy action depends on these keys, so the
+          four states are always visible instead of hiding inside a menu. */}
+      {isConnected ? <IdentityStatus variant="bar" /> : null}
 
       <main className="mx-auto w-full max-w-[1400px] flex-1 px-5 py-6">
         <Outlet />

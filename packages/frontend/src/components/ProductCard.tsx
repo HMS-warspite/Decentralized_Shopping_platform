@@ -65,7 +65,7 @@ export function ProductCard({
           <div>
             <div className="font-mono text-base text-mist-100">{formatEth(product.price)} ETH</div>
             <div className="mt-0.5 font-mono text-[10px] text-mist-700">
-              stock {product.stock.toString()} · d_B 25%
+              stock {product.stock.toString()} · d_B {product.type === 'physical' ? '25%' : '0%'}
             </div>
           </div>
           <div className="flex flex-col items-end gap-1">
