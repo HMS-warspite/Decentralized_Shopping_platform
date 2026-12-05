@@ -1,19 +1,30 @@
+# ===========================================================================
+# ShadowBazaar — repository hygiene
+#
+# The deliverable repository contains ONLY project code (source, tests,
+# contracts, circuits, configs) and README.md. Everything below is either
+# reproducible from that code or a local working note, so it stays on disk but
+# never reaches GitHub.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
 # Dependencies
+# ---------------------------------------------------------------------------
 node_modules/
 .pnpm-store/
 
-# Build outputs
+# ---------------------------------------------------------------------------
+# Build outputs and generated artifacts
+# ---------------------------------------------------------------------------
 dist/
 build/
 coverage/
 *.tsbuildinfo
 
-# Environment
-.env
-.env.*
-!.env.example
+packages/frontend/dist/
+packages/frontend/.vite/
+packages/circuits/build/
 
-# Hardhat
 packages/contracts/artifacts/
 packages/contracts/cache/
 packages/contracts/typechain-types/
@@ -22,43 +33,57 @@ packages/contracts/gas-report.txt
 # Circom toolchain binary (re-provisioned by compile_and_setup.sh)
 packages/circuits/bin/
 
+# Frontend copy of the zk artifacts (produced by `sync-frontend`)
+packages/frontend/public/zk/*.wasm
+packages/frontend/public/zk/*.zkey
+
 # NOTE: packages/circuits/artifacts/ is INTENTIONALLY TRACKED. It holds the
 # authoritative (wasm, zkey, verification_key.json) triple plus .setup.stamp
 # that the committed Groth16Verifier.sol was generated from. Keeping it under
 # version control means a fresh clone cannot silently regenerate a different
-# verifier and invalidate an existing deployment. Everything in build/ is
-# throwaway, and the frontend copy is a derived, untracked convenience.
-packages/circuits/build/
-packages/frontend/public/zk/*.wasm
-packages/frontend/public/zk/*.zkey
+# verifier and invalidate an existing deployment — and `pnpm test:e2e` works
+# offline without a two-minute ceremony.
 
-# Relayer local IPFS dev store
-packages/relayer/.ipfs-dev/
-packages/relayer/data/
+# ---------------------------------------------------------------------------
+# Environment
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
 
-# Vite
-packages/frontend/.vite/
-packages/frontend/dist/
+# ---------------------------------------------------------------------------
+# Local-only documentation and working notes
+# ---------------------------------------------------------------------------
+# Guidance and design documents used while building the project. They stay on
+# disk for future work but are not part of the delivered codebase.
+AGENTS.md
+TECHNICAL_ARCHITECTURE_AND_DEV_GUIDE.md
 
-# AI tooling workspace metadata (project memory, session state).
-# Kept on disk locally — memory still works — but excluded from the deliverable
-# repository so graders see only source, config and tests.
-.workbuddy-ai/
-
-# Phase report markdown files (local working notes, deliberately not published).
+# Per-phase reports and audit snapshots (local working notes).
 reports/
-
-# Local audit snapshots / diffs (kept on disk, never part of the deliverable).
 phase*-audit.txt
 phase*-diff.txt
 phase*-fixes-diff.txt
 
-# Relayer dev-only blob store (content-addressed stand-in for IPFS).
+# ---------------------------------------------------------------------------
+# Local runtime state
+# ---------------------------------------------------------------------------
+# AI tooling workspace metadata (project memory, session state).
+.workbuddy-ai/
+
+# Relayer dev-only content-addressed store (IPFS stand-in).
 packages/relayer/.relayer-ipfs/
 packages/relayer/.relayer-ipfs-*/
 packages/contracts/.relayer-ipfs-*/
+packages/relayer/.ipfs-dev/
+packages/relayer/data/
 
-# Logs & OS cruft
+# ---------------------------------------------------------------------------
+# Editors, OS and logs
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
 *.log
 npm-debug.log*
 pnpm-debug.log*
