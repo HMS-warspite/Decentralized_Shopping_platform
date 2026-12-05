@@ -80,7 +80,7 @@ constraints
   commitment  = Poseidon(secret, nullifier, productId)   ∈ tree(root, path)
   nullifier   = Poseidon(nullifier, productId)           one review per purchase
   rating      ∈ [1, 5]                                    comparators inside the circuit
-  reviewCidHash = keccak256(body) mod p                   binds the exact text
+  reviewCidHash = keccak256(reviewCid) mod p              binds the exact body
 ```
 
 Nothing in the proof identifies the reviewer. The relayer that submits it never sees a wallet
@@ -126,16 +126,19 @@ EIP-712 `StealthWithdrawal` offline and any relayer can submit it. The address c
 forever.
 
 **Why the mutual-burn split was changed.** The original design refunded the price when a buyer
-accused a seller of fraud. That is arbitrageable: a buyer who received genuine goods burns only the
-25 % deposit and keeps the item.
+accused a seller of fraud, which is arbitrageable: a buyer holding *genuine* goods could burn only
+the 25 % deposit and keep the item. The price is now burned together with both deposits.
 
-| strategy (goods really are genuine) | cash flow                              | net |
-| ----------------------------------- | -------------------------------------- | --: |
-| confirm delivery                    | pay `P`, deposit `d_B` refunded         | `0` |
-| false accusation                     | pay `P`, burn `P + d_B + d_S`, no refund| `−P`|
+| strategy, assuming the goods are genuine (value `+P`) | cash flow | net |
+| --- | --- | --: |
+| confirm delivery | pay `P`, deposit `d_B` refunded | `0` |
+| false accusation | pay `P + d_B = 1.25P`, all burned, no refund, keep goods worth `P` | `−0.25P` |
 
-Burning the price as well makes honesty the strictly dominant strategy, while a buyer who truly
-received a fake still recovers more than by confirming.
+So a false accusation is **strictly worse than honesty** (`−0.25P < 0`): the buyer voluntarily gives
+up an extra `0.25P` on top of the item's value. That sacrifice is the point — it buys mutual
+destruction. The seller loses the escrowed price `P`, their collateral `d_S(R)` and their entire
+reputation, so a buyer who really did receive a fake can still burn the fraudster down at a bounded,
+predictable cost to themselves. The threat is what deters counterfeiting upstream, not the payoff.
 
 ---
 
@@ -159,7 +162,7 @@ Hardhat, optimizer on (200 runs), `viaIR` where the source needs it. Numbers fro
 | `PoseidonT3.insert` | ~700 108 | depth-16 |
 
 Measured end-to-end (real proof, real relayer): review relay **370 350 gas**, stealth withdrawal
-**107 418 gas**, Groth16 proving **~0.9 s** in a Web Worker, whole 4-track smoke test **8.3 s**.
+**107 418 gas**, Groth16 proving **~0.9 s** in a Web Worker, whole 4-track smoke test **~10–14 s**.
 
 ### Bytecode against the EIP-170 24 576-byte limit
 
@@ -209,27 +212,31 @@ content-addressed store (`local-<sha256>`), so no Pinata account or network acce
 `VITE_PINATA_JWT` to switch the frontend to real IPFS.
 
 **Supported networks:** Hardhat `31337` (default) and Sepolia `11155111` (`VITE_CHAIN_ID=11155111`,
-plus `VITE_RPC_11155111`, `VITE_CORE_ADDRESS`, `VITE_VAULT_ADDRESS`).
+plus `VITE_RPC_11155111`, `VITE_CORE_ADDRESS`, `VITE_VAULT_ADDRESS`,
+`VITE_TREE_ADDRESS`, `VITE_ENGINE_ADDRESS`).
 
 ---
 
 ## Six-minute walkthrough
 
+The demo uses **two** listings: a physical one (to show E2EE delivery and the anonymous review) and
+a deliberately tampered digital one (to show FairSwap catching a fraud). Keep them separate — a
+digital order has no shipping address to fill.
+
 | time | do this | what to point at |
 | ---: | --- | --- |
-| 0:00 | connect account #1, click **Derive keys** then **Register identity on-chain** | one signature deterministically derives X25519 + secp256k1 keys; the header strip shows the four identity states |
-| 0:40 | `/sell` → digital → drop any file under 1 MiB | the worker builds the encrypted BMT; `plainRoot` / `encRoot` / `keyHash` / depth appear, ciphertext size ≈ 2N×32 B |
-| 1:20 | flip **Simulate Malicious Seller**, rebuild, publish | the committed `plainRoot` no longer matches the ciphertext — that is the trap |
-| 1:50 | switch to account #3, open the product, fill the address | the address is sealed with ECIES before upload; the payout address is a one-time EIP-5564 address; the receipt JSON downloads on success |
-| 2:40 | `/orders` as seller → **Decrypt shipping address** | plaintext only exists in the seller's tab; the inspector shows the ECDH parameters and ciphertext |
-| 3:10 | accept, ship; back as buyer, confirm | collateral locked at 100 % (R = 0), payout lands on the stealth address |
-| 3:40 | `/zk-review` — **no wallet** | drop the receipt, write a review, watch the worker prove; the relayer submits it and pays the gas |
-| 4:30 | click **Replay attack test** | `NullifierAlreadyUsed`, HTTP 400, zero gas — the pre-flight caught it |
-| 4:50 | `/orders` as buyer on the digital order → decrypt | the worker localises the corrupted node and offers **Submit fraud proof**; reputation drops to 0 and the collateral badge snaps back to 100 % |
-| 5:30 | `/stealth-vault` → scan → withdraw to any cold address | view-tag hit rate, then an offline EIP-712 signature relayed for gas |
+| 0:00 | connect **account #1 (seller)**, click **Derive keys**, then **Register identity on-chain** | one signature deterministically derives X25519 + secp256k1; the header strip walks through the four identity states |
+| 0:40 | `/sell` → **physical** → publish a 0.5 ETH item | metadata goes to IPFS, the listing is on-chain, the card shows `R 0` and a 100 % collateral pill |
+| 1:05 | `/sell` → **digital** → drop a small file, then flip **Simulate Malicious Seller** | the switch rebuilds the ciphertext tree in the worker; `plainRoot` / `encRoot` / `keyHash` / depth appear, and the tampered node is called out |
+| 1:35 | switch to **account #3 (buyer)** → open the **physical** item → fill the address → pay | the address is sealed with ECIES *before* upload, the payout goes to a one-time EIP-5564 address, and the review receipt JSON downloads on success |
+| 2:30 | `/orders` as seller → **Decrypt shipping address** | the plaintext exists only in the seller's tab; the inspector shows the ECDH parameters and the ciphertext size |
+| 3:00 | accept (locks 100 % collateral) → ship → back as buyer, **confirm delivery** | the payout lands on the stealth address; the buyer keeps the receipt for the review |
+| 3:30 | `/zk-review` — **no wallet at all** | drop the receipt, write a review, watch the worker prove; the relayer submits it and pays the gas |
+| 4:10 | click **Replay attack test** | `NullifierAlreadyUsed`, HTTP 400, zero gas — the pre-flight caught it |
+| 4:30 | back to **account #3**, buy the **tampered digital** item (no address form) → switch to seller → **accept** → **Reveal key** | collateral is now 58.41 % because `R = 15` from the review |
+| 5:10 | as buyer → **Decrypt & verify bundle** → **Submit fraud proof** | the worker localises the corrupted node, the bounty pays `price + collateral`, reputation drops to 0 and the pill snaps back to 100 % |
+| 5:40 | `/stealth-vault` → **Scan announcements** → withdraw to any cold address | view-tag hit rate first, then an offline EIP-712 signature relayed for gas |
 | 6:00 | open the **Crypto Inspector** drawer | every payload you just produced, verbatim |
-
----
 
 ## Repository layout
 

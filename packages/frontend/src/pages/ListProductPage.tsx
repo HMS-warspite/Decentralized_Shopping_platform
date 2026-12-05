@@ -8,7 +8,7 @@
  * delivery time, which is exactly what makes the FairSwap fraud proof possible.
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { parseEther } from 'viem';
 import { useAccount, useReadContract, useWriteContract } from 'wagmi';
@@ -51,6 +51,7 @@ export function ListProductPage() {
   const [image, setImage] = useState<string | undefined>();
 
   const [bundle, setBundle] = useState<BuiltBundle | undefined>();
+  const [pickedFile, setPickedFile] = useState<File | undefined>();
   const [progress, setProgress] = useState<WorkerProgress | undefined>();
   const [building, setBuilding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -77,63 +78,89 @@ export function ListProductPage() {
     query: { enabled: Boolean(address) && priceWei > 0n },
   });
 
-  const onPickFile = useCallback(
-    async (file: File) => {
-      setError(undefined);
-      setBundle(undefined);
+  /** Monotonic token: a rebuild supersedes any in-flight one. */
+  const buildToken = useRef(0);
 
-      if (file.size > MAX_LISTING_BYTES) {
-        setError(
-          `file is ${formatBytes(file.size)} — the demo cap is ${formatBytes(MAX_LISTING_BYTES)} ` +
-            'because the ciphertext bundle is ~2× the padded size and must fit the 5 MiB offline store',
-        );
-        return;
-      }
+  const buildBundle = useCallback(async (file: File, mode: 'off' | 'root' | 'node') => {
+    const token = (buildToken.current += 1);
+    setError(undefined);
+    setBundle(undefined);
 
-      setBuilding(true);
-      try {
-        const fileBytes = new Uint8Array(await file.arrayBuffer());
-        const tamperIndex = tamperMode === 'root' ? 1 : tamperMode === 'node' ? 2 : undefined;
+    if (file.size > MAX_LISTING_BYTES) {
+      setError(
+        `file is ${formatBytes(file.size)} — the demo cap is ${formatBytes(MAX_LISTING_BYTES)} ` +
+          'because the ciphertext bundle is ~2× the padded size and must fit the 5 MiB offline store',
+      );
+      return;
+    }
 
-        const result = await runWorkerJob(
-          'BUILD_FAIRSWAP_BUNDLE',
-          {
-            fileName: file.name,
-            mimeType: file.type || 'application/octet-stream',
-            fileBytes,
-            tamperIndex,
-          },
-          setProgress,
-        );
+    setBuilding(true);
+    try {
+      const fileBytes = new Uint8Array(await file.arrayBuffer());
+      const tamperIndex = mode === 'root' ? 1 : mode === 'node' ? 2 : undefined;
 
-        const built: BuiltBundle = { ...result, fileName: file.name, mimeType: file.type || 'application/octet-stream' };
-        setBundle(built);
-
-        pushInspection('fairswap', tamperIndex ? 'Encrypted BMT (tampered on purpose)' : 'Encrypted BMT built', {
+      const result = await runWorkerJob(
+        'BUILD_FAIRSWAP_BUNDLE',
+        {
           fileName: file.name,
-          fileLength: result.fileLength,
-          plaintextBytes: fileBytes.byteLength,
-          bmtDepth: result.depth,
-          leafCount: result.leafCount,
-          nodeCount: result.nodeCount,
-          ciphertextBytes: result.ciphertext.byteLength,
-          plainRoot: result.plainRoot,
-          encRoot: result.encRoot,
-          keyHash: result.keyHash,
-          key: result.key,
-          tamperedIndex: result.tamperedIndex,
-          scheme: 'E[i] = V[i] XOR keccak256(key, uint256(i))',
-          leafBinding: 'keccak256(uint256(index), encNode)',
-        });
-      } catch (cause) {
+          mimeType: file.type || 'application/octet-stream',
+          fileBytes,
+          tamperIndex,
+        },
+        setProgress,
+      );
+
+      // A newer build started while this one was proving: drop the stale result.
+      if (token !== buildToken.current) return;
+
+      const built: BuiltBundle = {
+        ...result,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+      };
+      setBundle(built);
+
+      pushInspection('fairswap', tamperIndex ? 'Encrypted BMT (tampered on purpose)' : 'Encrypted BMT built', {
+        fileName: file.name,
+        fileLength: result.fileLength,
+        plaintextBytes: fileBytes.byteLength,
+        bmtDepth: result.depth,
+        leafCount: result.leafCount,
+        nodeCount: result.nodeCount,
+        ciphertextBytes: result.ciphertext.byteLength,
+        plainRoot: result.plainRoot,
+        encRoot: result.encRoot,
+        keyHash: result.keyHash,
+        key: result.key,
+        tamperedIndex: result.tamperedIndex,
+        scheme: 'E[i] = V[i] XOR keccak256(key, uint256(i))',
+        leafBinding: 'keccak256(uint256(index), encNode)',
+      });
+    } catch (cause) {
+      if (token === buildToken.current) {
         setError(cause instanceof Error ? cause.message : 'encryption failed');
-      } finally {
+      }
+    } finally {
+      if (token === buildToken.current) {
         setBuilding(false);
         setProgress(undefined);
       }
-    },
-    [tamperMode],
-  );
+    }
+  }, []);
+
+  /**
+   * The tamper switch changes the ciphertext tree, so picking a file and *then*
+   * ticking the box used to publish an honest tree while the UI claimed
+   * otherwise. The effect rebuilds whenever either input changes.
+   */
+  useEffect(() => {
+    if (!pickedFile) return;
+    void buildBundle(pickedFile, tamperMode);
+  }, [pickedFile, tamperMode, buildBundle]);
+
+  const onPickFile = useCallback((file: File) => {
+    setPickedFile(file);
+  }, []);
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -298,6 +325,7 @@ export function ListProductPage() {
                 type="button"
                 onClick={() => {
                   setTrack(value);
+                  setPickedFile(undefined);
                   setBundle(undefined);
                 }}
                 className={
@@ -384,7 +412,9 @@ export function ListProductPage() {
                 className="hidden"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
-                  if (file) void onPickFile(file);
+                  if (file) onPickFile(file);
+                  // Reset so picking the same file again still fires onChange.
+                  event.target.value = '';
                 }}
               />
               <p className="text-sm text-mist-200">Drop a file here, or click to pick one</p>
@@ -457,7 +487,13 @@ export function ListProductPage() {
                   <Button onClick={() => downloadJson({ ...bundle, ciphertext: undefined, exportedKey: bundle.key }, `${bundle.fileName}.keys.json`)}>
                     Export key (demo only)
                   </Button>
-                  <Button variant="ghost" onClick={() => setBundle(undefined)}>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setPickedFile(undefined);
+                      setBundle(undefined);
+                    }}
+                  >
                     Discard
                   </Button>
                 </div>

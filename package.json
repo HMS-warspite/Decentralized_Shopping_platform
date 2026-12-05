@@ -11,8 +11,8 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
-    "test": "pnpm -r test",
-    "test:all": "pnpm -r test",
+    "test": "pnpm build:crypto && pnpm contracts:compile && pnpm -r test",
+    "test:all": "pnpm build:crypto && pnpm contracts:compile && pnpm -r test",
     "build:crypto": "pnpm --filter @shadow-bazaar/shared-crypto build",
     "circuits:build": "pnpm --filter @shadow-bazaar/circuits build",
     "contracts:compile": "pnpm --filter @shadow-bazaar/contracts compile",
@@ -22,6 +22,6 @@
     "clean": "pnpm -r exec rm -rf dist node_modules/.cache",
     "dev:local": "node scripts/dev-local.mjs",
     "seed:demo": "node scripts/seed-demo.mjs",
-    "test:e2e": "pnpm --filter @shadow-bazaar/shared-crypto build && node scripts/e2e-fullstack.mjs"
+    "test:e2e": "pnpm build:crypto && pnpm contracts:compile && node scripts/e2e-fullstack.mjs"
   }
 }

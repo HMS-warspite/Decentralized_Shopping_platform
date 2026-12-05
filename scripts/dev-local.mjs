@@ -136,7 +136,7 @@ async function main() {
              engine ${deployments.contracts.engine}
 
   \x1b[1mAccounts\x1b[0m   (import any of these into MetaMask — 10 000 ETH each)
-    #0 deployer  ${ACCOUNTS[0].address}   protocol owner
+    #0 deployer  ${ACCOUNTS[0].address}   deploys contracts (no admin key)
     #1 seller    ${ACCOUNTS[1].address}   list goods, reveal keys
     #2 relayer   ${ACCOUNTS[2].address}   pays gas for relayed calls
     #3 buyer     ${ACCOUNTS[3].address}   buy, review anonymously, claim bounties

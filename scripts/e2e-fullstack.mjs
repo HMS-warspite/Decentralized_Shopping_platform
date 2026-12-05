@@ -15,6 +15,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -40,6 +42,9 @@ const RELAYER_PORT = 18787;
 const PRICE = ethers.parseEther('1');
 const BUYER_DEPOSIT = PRICE / 4n;
 const RELAYER_FEE = 1_000n;
+
+/** Blobs written by the relayer during this run; removed in cleanup(). */
+const IPFS_DIR = path.join(os.tmpdir(), `shadowbazaar-e2e-ipfs-${process.pid}`);
 
 const WASM = path.join(ZK_DIR, 'AnonymousReview.wasm');
 const ZKEY = path.join(ZK_DIR, 'AnonymousReview_final.zkey');
@@ -174,6 +179,7 @@ async function main() {
       port: RELAYER_PORT,
       core: protocol.addresses.core,
       vault: protocol.addresses.vault,
+      ipfsDir: IPFS_DIR,
     });
     children.push(relayer.child);
 
@@ -575,6 +581,11 @@ async function cleanup(code) {
   // snarkjs leaves a worker pool behind; without this the process never exits.
   globalThis.curve_bn128?.terminate?.();
   for (const child of [...children].reverse()) killTree(child);
+
+  // Leave no blobs behind: a second run would otherwise reuse a stale CID space
+  // and the tmpdir would grow on every invocation.
+  rmSync(IPFS_DIR, { recursive: true, force: true });
+
   await new Promise((resolve) => setTimeout(resolve, 300));
   process.exit(code);
 }

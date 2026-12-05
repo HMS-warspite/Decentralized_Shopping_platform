@@ -40,6 +40,19 @@ function fail(text) {
   console.error(`  \x1b[31m✖\x1b[0m ${text}`);
 }
 
+/** Pull `ProductListed.productId` out of a receipt (no pre-read race). */
+function productIdFromReceipt(contract, receipt) {
+  for (const log of receipt.logs) {
+    try {
+      const parsed = contract.interface.parseLog(log);
+      if (parsed?.name === 'ProductListed') return parsed.args.productId;
+    } catch {
+      // Not a core event.
+    }
+  }
+  throw new Error('ProductListed event not found in the receipt');
+}
+
 /** Read the contract addresses the relayer already resolved. */
 async function readDeployments() {
   const response = await fetch(`${RELAYER_URL}/api/health`).catch(() => undefined);
@@ -101,8 +114,9 @@ async function main() {
   };
   const physicalRef = await uploadJson(RELAYER_URL, physicalMetadata);
   const physicalTx = await core.listPhysicalProduct(PHYSICAL_PRICE, 5n, physicalRef.uri);
-  await physicalTx.wait();
-  ok(`physical listing → ${physicalRef.cid}`);
+  const physicalRc = await physicalTx.wait();
+  const physicalProductId = productIdFromReceipt(core, physicalRc);
+  ok(`physical listing #${physicalProductId} → ${physicalRef.cid}`);
 
   // --- digital listing --------------------------------------------------
   const fileBytes = new Uint8Array(randomBytes(2048));
@@ -142,8 +156,9 @@ async function main() {
     bmtDepth: plaintext.depth,
     encryptedFileCID: ciphertextRef.uri,
   });
-  await digitalTx.wait();
-  ok(`digital listing → ${digitalRef.cid} (key ${key.slice(0, 10)}…, kept in this terminal)`);
+  const digitalRc = await digitalTx.wait();
+  const digitalProductId = productIdFromReceipt(core, digitalRc);
+  ok(`digital listing #${digitalProductId} → ${digitalRef.cid}`);
 
   // Round-trip the metadata once, so a broken store is caught here and not in the UI.
   const roundTrip = await downloadJson(RELAYER_URL, digitalRef.cid);
@@ -155,9 +170,18 @@ async function main() {
   console.log(`
   \x1b[1mSeeded.\x1b[0m Open http://127.0.0.1:5173 and connect Account #3 to buy.
 
-    seller   ${seller.address}
-    physical ${ethers.formatEther(PHYSICAL_PRICE)} ETH · stock 5
-    digital  ${ethers.formatEther(DIGITAL_PRICE)} ETH · stock 1 · ${plaintext.fileLength} bytes
+    seller          ${seller.address}
+    physical #${physicalProductId}  ${ethers.formatEther(PHYSICAL_PRICE)} ETH · stock 5
+    digital  #${digitalProductId}  ${ethers.formatEther(DIGITAL_PRICE)} ETH · stock 1 · ${plaintext.fileLength} bytes
+
+  \x1b[1mDigital listing key — copy the whole 66-character value.\x1b[0m
+  After the buyer places the order, switch to Account #1, open /orders,
+  paste it into the "Reveal key" field (or save it as .keys.json and import):
+
+    productId  ${digitalProductId}
+    key        ${key}
+
+  \x1b[90mThis key is only printed here. Without it the listing can never be delivered.\x1b[0m
 `);
 }
 

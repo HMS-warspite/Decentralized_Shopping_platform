@@ -9,7 +9,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "pretest": "pnpm --filter @shadow-bazaar/shared-crypto build",
+    "pretest": "pnpm --filter @shadow-bazaar/shared-crypto build && pnpm --filter @shadow-bazaar/contracts compile",
     "test": "vitest run"
   },
   "dependencies": {

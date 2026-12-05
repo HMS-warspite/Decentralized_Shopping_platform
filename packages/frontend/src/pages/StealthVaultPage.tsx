@@ -10,7 +10,7 @@
  * the stealth address never needs ETH — it never even needs to exist as a wallet.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   signStealthWithdrawalEIP712,
   stealthWithdrawalDomain,
@@ -86,6 +86,17 @@ export function StealthVaultPage() {
   );
 
   const totalBalance = discovered.reduce((sum, item) => sum + item.balance, 0n);
+
+  // Switching wallet (or forgetting the keys) invalidates every match: they were
+  // recovered with a different viewing key, so keeping them would show balances
+  // the current account cannot spend.
+  const identityFingerprint = identity.keys ? `${identity.address}:${identity.keys.pSpend}` : '';
+  useEffect(() => {
+    setMatches([]);
+    setScanned(undefined);
+    setLastTx(undefined);
+    setError(undefined);
+  }, [identityFingerprint]);
 
   const scan = useCallback(async () => {
     if (!identity.keys) {

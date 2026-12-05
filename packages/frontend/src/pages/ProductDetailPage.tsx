@@ -241,6 +241,7 @@ export function ProductDetailPage() {
   }
 
   const soldOut = product.stock === 0n || !product.isActive;
+  const isSeller = Boolean(address) && address!.toLowerCase() === product.seller.toLowerCase();
 
   return (
     <div className="space-y-5">
@@ -395,19 +396,23 @@ export function ProductDetailPage() {
               className="mt-4 w-full"
               onClick={() => void checkout()}
               loading={busy}
-              disabled={!isConnected || soldOut || !sellerIdentity?.registered}
+              disabled={!isConnected || soldOut || isSeller || !sellerIdentity?.registered}
             >
               {soldOut
                 ? 'Unavailable'
                 : !isConnected
                   ? 'Connect a wallet'
-                  : !sellerIdentity?.registered
-                    ? 'Seller has no identity keys'
-                    : `Pay ${formatEth(product.type === 'physical' ? totalPhysical : product.price)} ETH privately`}
+                  : isSeller
+                    ? 'You are the seller'
+                    : !sellerIdentity?.registered
+                      ? 'Seller has no identity keys'
+                      : `Pay ${formatEth(product.type === 'physical' ? totalPhysical : product.price)} ETH privately`}
             </Button>
 
             <p className="mt-2 text-center font-mono text-[10px] text-mist-700">
-              payment → {shortAddress(product.seller)}&apos;s one-time stealth address
+              {isSeller
+                ? 'switch to another account to place a private order'
+                : `payment → ${shortAddress(product.seller)}'s one-time stealth address`}
             </p>
           </Panel>
 

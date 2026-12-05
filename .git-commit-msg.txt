@@ -1,0 +1,46 @@
+fix: final cold-start, demo UX and README accuracy polish
+
+Cold start (a fresh clone has no artifacts/ and no dist/)
+- root `test` / `test:all` now build shared-crypto and compile the contracts
+  before `pnpm -r test`; `test:e2e` does the same before the script.
+- the relayer's `pretest` compiles the contracts too, because its integration
+  suite deploys the compiled bytecode itself.
+  Verified by moving `packages/contracts/{artifacts,cache}` away: `pnpm test:e2e`
+  rebuilds them and passes 26/26 in 19 s, `pnpm test` is 316/316.
+
+Demo UX
+- `seed:demo` printed only `key.slice(0, 10)…`, so a presenter who bought the
+  seeded digital listing could never reveal it. It now decodes the real productId
+  from the ProductListed event and prints the full 66-character key with explicit
+  "paste this into /orders → Reveal key" instructions.
+- `/sell`: the picked File is kept in state, so flipping "Simulate Malicious
+  Seller" rebuilds the ciphertext tree (previously the UI claimed a tampered tree
+  while publishing an honest one). A monotonic token discards stale builds, the
+  file input resets its value so the same file can be re-picked, and Discard /
+  track switching clear the file.
+- `/product/:id`: the seller's own listing now shows "You are the seller" and the
+  checkout button is disabled instead of reverting on-chain.
+- `/stealth-vault`: switching account (or forgetting keys) clears the matches and
+  scan stats, which belonged to a different viewing key.
+
+Scripts
+- `spawnProcess` uses `detached: true` on POSIX and `killTree` signals the whole
+  process group (`process.kill(-pid)`, try/catch with a single-process fallback),
+  so macOS/Linux no longer leave an orphan vite holding the port.
+- node/relayer startup failures both go through `killTree`.
+- `startRelayer` accepts `ipfsDir`; the E2E run points it at `os.tmpdir()` and
+  removes it in `cleanup()`.
+- Account #0 is described as "deploys contracts (no admin key)".
+
+README
+- The mutual-burn table now states the honest net (0) and the false-accusation net
+  (−0.25P: pays P + d_B = 1.25P, keeps goods worth P), and the prose explains that
+  the 0.25P sacrifice buys mutual destruction rather than a payout.
+- The six-minute script separates the physical listing (E2EE address, confirm,
+  anonymous review) from the tampered digital listing (FairSwap, slashing) instead
+  of asking anyone to "fill the address" on a digital order.
+- `reviewCidHash = keccak256(reviewCid) mod p`; Sepolia now lists
+  VITE_TREE_ADDRESS / VITE_ENGINE_ADDRESS; E2E timing is the measured ~10–14 s.
+
+Gate: 316 package tests, 26/26 E2E assertions, 5/5 typecheck, frontend build
+clean, `git status` shows only these edits.

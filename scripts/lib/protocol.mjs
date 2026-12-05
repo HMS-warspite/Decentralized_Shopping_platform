@@ -72,12 +72,20 @@ export const ACCOUNTS = [
 
 export const CHAIN_ID = 31337;
 
-/** Spawn a long-running child process, forwarding nothing but capturing output. */
+/**
+ * Spawn a long-running child process, capturing its output.
+ *
+ * On POSIX the child becomes its own process-group leader (`detached`) so
+ * `killTree` can signal the whole group — `npx vite` spawns a real `vite` child,
+ * and killing only the wrapper leaves an orphan holding the port.
+ */
 export function spawnProcess(command, args, options = {}) {
+  const isWindows = process.platform === 'win32';
   const child = spawn(command, args, {
     cwd: options.cwd ?? ROOT,
     env: { ...process.env, ...(options.env ?? {}) },
-    shell: process.platform === 'win32',
+    shell: isWindows,
+    detached: !isWindows,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -144,7 +152,7 @@ export async function startHardhatNode({ port, quiet = true } = {}) {
       return Boolean(response?.ok);
     });
   } catch (error) {
-    child.kill('SIGKILL');
+    killTree(child);
     throw new Error(`${error.message}\n${child.capturedLog.join('').slice(-3000)}`);
   }
 
@@ -156,13 +164,25 @@ export async function startHardhatNode({ port, quiet = true } = {}) {
   return { child, provider, rpcUrl };
 }
 
-/** Kill a child and, on Windows, its whole process tree. */
+/** Kill a child and its whole process tree, on every platform. */
 export function killTree(child) {
-  if (!child || child.exitCode !== null) return;
-  if (process.platform === 'win32' && child.pid !== undefined) {
+  if (!child || child.exitCode !== null || child.pid === undefined) return;
+
+  if (process.platform === 'win32') {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-  } else {
-    child.kill('SIGKILL');
+    return;
+  }
+
+  try {
+    // Negative pid == the process group created by `detached: true`.
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // Group already gone (or never created): fall back to the single process.
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Nothing left to kill.
+    }
   }
 }
 
@@ -255,7 +275,7 @@ export async function deployProtocol(provider, privateKey) {
 // ---------------------------------------------------------------------------
 
 /** Start the relayer HTTP service and wait for `/api/health`. */
-export async function startRelayer({ rpcUrl, privateKey, port, core, vault }) {
+export async function startRelayer({ rpcUrl, privateKey, port, core, vault, ipfsDir }) {
   const child = spawnProcess(NPX, ['tsx', 'src/index.ts'], {
     cwd: RELAYER_DIR,
     env: {
@@ -266,7 +286,7 @@ export async function startRelayer({ rpcUrl, privateKey, port, core, vault }) {
       PORT: String(port),
       MIN_RELAYER_FEE: '0',
       RATE_LIMIT_ENABLED: 'false',
-      IPFS_DEV_DIR: path.join(RELAYER_DIR, '.relayer-ipfs-dev'),
+      IPFS_DEV_DIR: ipfsDir ?? path.join(RELAYER_DIR, '.relayer-ipfs-dev'),
     },
   });
 
@@ -280,7 +300,7 @@ export async function startRelayer({ rpcUrl, privateKey, port, core, vault }) {
       return body.status === 'ok' ? body : false;
     });
   } catch (error) {
-    child.kill('SIGKILL');
+    killTree(child);
     throw new Error(`${error.message}\n${child.capturedLog.join('').slice(-3000)}`);
   }
 
