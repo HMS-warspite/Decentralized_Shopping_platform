@@ -18,7 +18,6 @@ import {
   useReadContract,
   useReadContracts,
   useWatchContractEvent,
-  useWriteContract,
 } from 'wagmi';
 
 import {
@@ -31,7 +30,7 @@ import { publicClient } from '@/config/chain';
 import { CORE_ABI, CORE_ADDRESS, VAULT_ABI, VAULT_ADDRESS } from '@/config/contracts';
 import { Button, Copyable, Empty, Modal, Note, Panel, Pill, ProgressBar, SectionTitle, Stat, Tabs } from '@/components/ui';
 import { useIdentityKeys } from '@/hooks/useIdentityKeys';
-import { useWalletReady } from '@/hooks/useWalletReady';
+import { useGuardedWrite } from '@/hooks/useWalletReady';
 import { useOrders, useProduct } from '@/hooks/useProtocolData';
 import { formatDuration, formatEth, shortAddress, timeAgo } from '@/lib/format';
 import { downloadBlob, downloadJson } from '@/lib/bmt';
@@ -133,24 +132,10 @@ export function OrdersConsolePage() {
 /** Pull-over-push balance + one-click withdrawal. */
 function EscrowHeader() {
   const { address } = useAccount();
-  const { writeContractAsync } = useWriteContract();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | undefined>();
-  const wallet = useWalletReady();
-
-  /**
-   * Every order action goes through here: resolve a live connector first (a
-   * stale one throws `getChainId is not a function` inside wagmi), then pass it
-   * explicitly so the call cannot fall back to a broken session.
-   */
-  const write = useCallback(
-    async (args: Record<string, unknown>): Promise<`0x${string}`> => {
-      const connector = await wallet.ensure();
-      if (!connector) throw new Error('wallet connection lost — reconnect and retry');
-      return write({ ...args, connector } as never) as Promise<`0x${string}`>;
-    },
-    [wallet, writeContractAsync],
-  );
+  // Guarded write: resolves a live connector, then forwards to wagmi.
+  const write = useGuardedWrite();
 
 
   const { data, refetch } = useReadContract({
@@ -181,7 +166,7 @@ function EscrowHeader() {
     } finally {
       setBusy(false);
     }
-  }, [pending, refetch, writeContractAsync]);
+  }, [pending, refetch, write]);
 
   return (
     <Panel className="flex flex-wrap items-center justify-between gap-3 p-4">
@@ -208,21 +193,12 @@ function EscrowHeader() {
 type Role = 'buyer' | 'seller';
 
 function OrderCard({ order, role, onChanged }: { order: OrderView; role: Role; onChanged: () => void }) {
-  const { writeContractAsync } = useWriteContract();
   const { data: block } = useBlock({ watch: true });
   const timeouts = useTimeouts();
 
   const { product, metadata } = useProduct(order.productId);
   const identity = useIdentityKeys();
-  const wallet = useWalletReady();
-  const write = useCallback(
-    async (args: Record<string, unknown>): Promise<`0x${string}`> => {
-      const connector = await wallet.ensure();
-      if (!connector) throw new Error('wallet connection lost — reconnect and retry');
-      return write({ ...args, connector } as never) as Promise<`0x${string}`>;
-    },
-    [wallet, writeContractAsync],
-  );
+  const write = useGuardedWrite();
   const cachedListingKey = useListingKeys((state) => state.byProduct[listingKeyId(order.productId)]);
 
   const [busy, setBusy] = useState<string | undefined>();

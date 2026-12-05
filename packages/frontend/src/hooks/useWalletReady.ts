@@ -14,9 +14,10 @@
  */
 
 import type { Connector } from 'wagmi';
-import { useAccount, useDisconnect } from 'wagmi';
-import { useCallback } from 'react';
+import { useAccount, useDisconnect, useWriteContract } from 'wagmi';
+import { useCallback, useMemo } from 'react';
 
+import { createGuardedWrite, type WriteFn } from '@/lib/guardedWrite';
 import { clearSnapshot, isLiveConnector } from '@/lib/wagmiStorage';
 import { pushNotice } from '@/store/notice';
 
@@ -53,4 +54,26 @@ export function useWalletReady(): WalletReady {
   }, [ready, connector, disconnectAsync]);
 
   return { ready, connector: ready ? (connector as Connector) : undefined, ensure };
+}
+
+/**
+ * `writeContract` with the readiness guard baked in.
+ *
+ * Single implementation for every page: resolve a live connector, then forward to
+ * wagmi. Kept as one hook so no page can accidentally re-introduce the
+ * self-recursive wrapper that OOM'd the orders console.
+ */
+export function useGuardedWrite(): WriteFn {
+  const wallet = useWalletReady();
+  const { writeContractAsync } = useWriteContract();
+
+  return useMemo(
+    () =>
+      createGuardedWrite({
+        ensure: wallet.ensure,
+        // The real mutation — NOT the wrapper being built here.
+        writeContract: writeContractAsync as unknown as WriteFn,
+      }),
+    [wallet.ensure, writeContractAsync],
+  );
 }

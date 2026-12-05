@@ -1,20 +1,29 @@
 /**
  * Persisted wagmi state hygiene.
  *
- * wagmi writes `{ state, version }` into storage and rehydrates it on start-up.
- * The `connector` field inside that JSON is **plain data** (`id/name/type/uid`),
- * not a live `Connector` instance — wagmi is supposed to look the real one up by
- * `uid`. When the lookup fails (a config rebuilt by Vite HMR gets fresh uids, or
- * the key is left over from another build) the app can end up holding the plain
- * object as if it were a connector, and the first wallet call dies with
+ * Two facts about `@wagmi/core` v2 drive everything here:
  *
- *     connection.connector.getChainId is not a function
+ * 1. `createStorage({ key })` namespaces every item as `${key}.${item}`, and the
+ *    persist middleware uses `name: 'store'` — so the real localStorage key is
+ *    `shadowbazaar.wagmi.v1.store` (plus `.recentConnectorId`).
+ * 2. `partialize` writes `connections` as `{ __type: 'Map', value: [[key, conn]] }`
+ *    and the official `deserialize` revives it into a real `Map`. Parsing with
+ *    bare `JSON.parse` therefore yields an object whose keys are `__type`/`value`,
+ *    which looks like "no connections" — the snapshot gets dropped and the user is
+ *    logged out on every refresh.
  *
- * Everything here is pure so it can be unit-tested without a browser.
+ * So: revive with wagmi's own `deserialize` first, then validate a shape that may
+ * be either a `Map` or a plain object.
  */
 
-/** Storage key. Bumping the suffix invalidates every older snapshot. */
+import { deserialize as wagmiDeserialize } from 'wagmi';
+
+/** Storage prefix handed to `createStorage`. */
 export const WAGMI_STORAGE_KEY = 'shadowbazaar.wagmi.v1';
+
+/** Real localStorage keys (`createStorage` appends the item name). */
+export const WAGMI_STORE_ITEM = `${WAGMI_STORAGE_KEY}.store`;
+export const WAGMI_RECENT_CONNECTOR_ITEM = `${WAGMI_STORAGE_KEY}.recentConnectorId`;
 
 /** Minimal shape of a persisted connector (data only, never methods). */
 export interface PersistedConnector {
@@ -33,7 +42,7 @@ export interface PersistedConnection {
 export interface PersistedWagmiState {
   state: {
     chainId?: number;
-    connections: Record<string, PersistedConnection>;
+    connections: Map<string, PersistedConnection> | Record<string, PersistedConnection>;
     current?: string;
   };
   version: number;
@@ -52,6 +61,29 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /**
+ * Normalise `state.connections` to `[key, value]` pairs.
+ *
+ * Accepts a revived `Map`, the raw `{ __type: 'Map', value: [...] }` marker (what
+ * is on disk before `deserialize`), and a plain object (older snapshots).
+ */
+function connectionEntries(connections: unknown): Array<[string, unknown]> | undefined {
+  if (connections instanceof Map) {
+    return Array.from(connections.entries()).map(([key, value]) => [String(key), value]);
+  }
+
+  if (isRecord(connections)) {
+    if (connections.__type === 'Map' && Array.isArray(connections.value)) {
+      return (connections.value as unknown[])
+        .filter((entry): entry is [unknown, unknown] => Array.isArray(entry) && entry.length === 2)
+        .map(([key, value]) => [String(key), value]);
+    }
+    return Object.entries(connections);
+  }
+
+  return undefined;
+}
+
+/**
  * Validate a decoded snapshot.
  *
  * Rejects anything whose shape would make wagmi hydrate a half-built connection:
@@ -64,10 +96,11 @@ export function checkSnapshot(parsed: unknown): SnapshotCheck {
 
   const state = parsed.state;
   if (!isRecord(state)) return { ok: false, reason: 'missing state' };
-  if (!isRecord(state.connections)) return { ok: false, reason: 'missing connections' };
 
-  const connections = state.connections as Record<string, unknown>;
-  for (const [key, raw] of Object.entries(connections)) {
+  const entries = connectionEntries(state.connections);
+  if (!entries) return { ok: false, reason: 'missing connections' };
+
+  for (const [key, raw] of entries) {
     if (!isRecord(raw)) return { ok: false, reason: `connection ${key} is not an object` };
 
     const connector = raw.connector;
@@ -87,20 +120,25 @@ export function checkSnapshot(parsed: unknown): SnapshotCheck {
   if (state.current !== undefined && !isNonEmptyString(state.current)) {
     return { ok: false, reason: 'current is not a string' };
   }
-  if (isNonEmptyString(state.current) && !(state.current in connections)) {
+  if (isNonEmptyString(state.current) && !entries.some(([key]) => key === state.current)) {
     return { ok: false, reason: 'current points at an unknown connection' };
   }
 
   return { ok: true, value: parsed as unknown as PersistedWagmiState };
 }
 
-/** Parse + validate a raw storage string. */
+/**
+ * Parse + validate a raw storage string.
+ *
+ * Uses wagmi's `deserialize` so `Map` and `bigint` markers are revived before the
+ * shape check — otherwise every valid snapshot looks malformed.
+ */
 export function parseSnapshot(raw: string | null | undefined): SnapshotCheck {
   if (!raw) return { ok: false, reason: 'empty' };
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = wagmiDeserialize(raw);
   } catch {
     return { ok: false, reason: 'invalid JSON' };
   }
@@ -111,10 +149,13 @@ export function parseSnapshot(raw: string | null | undefined): SnapshotCheck {
 /**
  * `deserialize` for `createStorage`: return `undefined` for anything that would
  * hydrate a broken connection, so wagmi starts from a clean state instead.
+ *
+ * The revived value (with a real `Map`) is returned as-is — returning the raw
+ * JSON would break wagmi's own consumers.
  */
 export function deserializeWagmiState<T>(value: string): T | undefined {
   const result = parseSnapshot(value);
-  return result.ok ? (result.value as T) : undefined;
+  return result.ok ? (result.value as unknown as T) : undefined;
 }
 
 /** True when `connector` is a live instance rather than deserialised data. */
@@ -124,6 +165,12 @@ export function isLiveConnector(connector: unknown): boolean {
     connector !== null &&
     typeof (connector as { getChainId?: unknown }).getChainId === 'function'
   );
+}
+
+/** Remove both keys wagmi writes under our prefix. */
+function removeAll(storage: Storage): void {
+  storage.removeItem(WAGMI_STORE_ITEM);
+  storage.removeItem(WAGMI_RECENT_CONNECTOR_ITEM);
 }
 
 /**
@@ -136,10 +183,10 @@ export function purgeInvalidSnapshot(storage: Storage | undefined): boolean {
   if (!storage) return false;
 
   try {
-    const raw = storage.getItem(WAGMI_STORAGE_KEY);
+    const raw = storage.getItem(WAGMI_STORE_ITEM);
     if (raw === null) return false;
     if (parseSnapshot(raw).ok) return false;
-    storage.removeItem(WAGMI_STORAGE_KEY);
+    removeAll(storage);
     return true;
   } catch {
     // Storage can be disabled entirely (private mode / blocked cookies).
@@ -149,8 +196,9 @@ export function purgeInvalidSnapshot(storage: Storage | undefined): boolean {
 
 /** Remove the snapshot unconditionally (used when the wallet link is broken). */
 export function clearSnapshot(storage: Storage | undefined): void {
+  if (!storage) return;
   try {
-    storage?.removeItem(WAGMI_STORAGE_KEY);
+    removeAll(storage);
   } catch {
     // Ignore: nothing to clean if storage is unavailable.
   }
