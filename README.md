@@ -32,7 +32,6 @@ wallet that anyone can look up. There is no fee recipient, no admin key, and no 
 - [The four innovations](#the-four-innovations)
 - [Measured cost](#measured-cost)
 - [Quick start](#quick-start)
-- [Six-minute walkthrough](#six-minute-walkthrough)
 - [Repository layout](#repository-layout)
 - [Verification](#verification)
 - [Security considerations & known trade-offs](#security-considerations--known-trade-offs)
@@ -192,14 +191,34 @@ pnpm dev:local
 ```
 
 Then open <http://127.0.0.1:5173> and import one of the deterministic Hardhat accounts into
-MetaMask (any of them has 10 000 ETH):
+MetaMask (any of them has 10 000 ETH).
 
-| # | role | address | purpose |
-| -: | --- | --- | --- |
-| 0 | deployer | `0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266` | deploys the protocol |
-| 1 | seller | `0x70997970C51812dc3A010C7d01b50e0d17dc79C8` | lists goods, reveals keys |
-| 2 | relayer | `0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC` | pays gas for relayed calls |
-| 3 | buyer | `0x90F79bf6EB2c4f870365E785982E1f101E93b906` | buys, reviews, claims bounties |
+**MetaMask → account menu → _Import account_ → paste a private key.** Pasting an *address* fails:
+that field only accepts 64 hex characters (`0x` + 64).
+
+| # | role | address | private key | purpose |
+| -: | --- | --- | --- | --- |
+| 0 | deployer | `0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266` | `0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80` | deploys the protocol |
+| 1 | seller | `0x70997970C51812dc3A010C7d01b50e0d17dc79C8` | `0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d` | lists goods, reveals keys |
+| 2 | relayer | `0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC` | `0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a` | pays gas for relayed calls |
+| 3 | buyer | `0x90F79bf6EB2c4f870365E785982E1f101E93b906` | `0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6` | buys, reviews, claims bounties |
+| 4 | attacker | `0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65` | `0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a` | spare account for adversarial demos |
+
+> **These keys are public.** They come from Hardhat's published test mnemonic, so anyone can spend
+> from these addresses. They exist only for the local chain — never send real funds to them.
+
+Your own MetaMask account starts at **0 ETH** on a fresh local chain, because Hardhat only funds the
+twenty mnemonic accounts. Either import one of the above, or top your address up directly — no
+transfer, no gas:
+
+```bash
+# 10 000 ETH to any address (hex wei)
+curl -X POST http://127.0.0.1:8545 \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"hardhat_setBalance","params":["0xYourAddress","0x21e19e0c9bab2400000"]}'
+```
+
+Restarting `pnpm dev:local` wipes the chain, so balances and listings have to be recreated.
 
 Want listings without clicking? In a second terminal:
 
@@ -216,27 +235,6 @@ plus `VITE_RPC_11155111`, `VITE_CORE_ADDRESS`, `VITE_VAULT_ADDRESS`,
 `VITE_TREE_ADDRESS`, `VITE_ENGINE_ADDRESS`).
 
 ---
-
-## Six-minute walkthrough
-
-The demo uses **two** listings: a physical one (to show E2EE delivery and the anonymous review) and
-a deliberately tampered digital one (to show FairSwap catching a fraud). Keep them separate — a
-digital order has no shipping address to fill.
-
-| time | do this | what to point at |
-| ---: | --- | --- |
-| 0:00 | connect **account #1 (seller)**, click **Derive keys**, then **Register identity on-chain** | one signature deterministically derives X25519 + secp256k1; the header strip walks through the four identity states |
-| 0:40 | `/sell` → **physical** → publish a 0.5 ETH item | metadata goes to IPFS, the listing is on-chain, the card shows `R 0` and a 100 % collateral pill |
-| 1:05 | `/sell` → **digital** → drop a small file, then flip **Simulate Malicious Seller** | the switch rebuilds the ciphertext tree in the worker; `plainRoot` / `encRoot` / `keyHash` / depth appear, and the tampered node is called out |
-| 1:35 | switch to **account #3 (buyer)** → open the **physical** item → fill the address → pay | the address is sealed with ECIES *before* upload, the payout goes to a one-time EIP-5564 address, and the review receipt JSON downloads on success |
-| 2:30 | `/orders` as seller → **Decrypt shipping address** | the plaintext exists only in the seller's tab; the inspector shows the ECDH parameters and the ciphertext size |
-| 3:00 | accept (locks 100 % collateral) → ship → back as buyer, **confirm delivery** | the payout lands on the stealth address; the buyer keeps the receipt for the review |
-| 3:30 | `/zk-review` — **no wallet at all** | drop the receipt, write a review, watch the worker prove; the relayer submits it and pays the gas |
-| 4:10 | click **Replay attack test** | `NullifierAlreadyUsed`, HTTP 400, zero gas — the pre-flight caught it |
-| 4:30 | back to **account #3**, buy the **tampered digital** item (no address form) → switch to seller → **accept** → **Reveal key** | collateral is now 58.41 % because `R = 15` from the review |
-| 5:10 | as buyer → **Decrypt & verify bundle** → **Submit fraud proof** | the worker localises the corrupted node, the bounty pays `price + collateral`, reputation drops to 0 and the pill snaps back to 100 % |
-| 5:40 | `/stealth-vault` → **Scan announcements** → withdraw to any cold address | view-tag hit rate first, then an offline EIP-712 signature relayed for gas |
-| 6:00 | open the **Crypto Inspector** drawer | every payload you just produced, verbatim |
 
 ## Repository layout
 
