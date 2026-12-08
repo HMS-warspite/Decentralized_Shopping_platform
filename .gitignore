@@ -72,6 +72,10 @@ phase*-fixes-diff.txt
 # AI tooling workspace metadata (project memory, session state).
 .workbuddy-ai/
 
+# Local submission bundle: demo video (~160 MB), report and a repo copy.
+# Kept on disk, never part of the source repository.
+CSCI2730_HuangHao_1155235326_project/
+
 # Relayer dev-only content-addressed store (IPFS stand-in).
 packages/relayer/.relayer-ipfs/
 packages/relayer/.relayer-ipfs-*/
